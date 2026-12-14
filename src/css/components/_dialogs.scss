@@ -134,3 +134,11 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.q-dialog.app-prompt { z-index: 10100 !important; }
+
+.q-dialog.mobile-bottom-sheet,
+.q-dialog.mobile-replace-dialog,
+.q-dialog.mobile-queue-sheet {
+  z-index: 10050 !important;
+}

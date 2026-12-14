@@ -1,6 +1,9 @@
 import { boot } from "quasar/wrappers";
 import { h, defineComponent, type PropType } from "vue";
-import { Icon as IconifyIcon } from "@iconify/vue";
+import { Icon as IconifyIcon, addCollection } from "@iconify/vue";
+import { icons } from "@iconify-json/mingcute";
+
+addCollection(icons);
 
 const GlobalIcon = defineComponent({
   name: "AppIcon",

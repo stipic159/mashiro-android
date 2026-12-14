@@ -1,5 +1,5 @@
 <template>
-  <q-dialog v-model="open" persistent>
+  <q-dialog v-model="open" persistent class="app-prompt">
     <div class="app-modal">
       <div class="app-modal-title">{{ appDialog.title }}</div>
       <div v-if="appDialog.message" class="app-modal-text">

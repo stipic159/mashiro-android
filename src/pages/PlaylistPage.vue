@@ -15,6 +15,7 @@
       :other-playlists="otherPlaylists"
       @play="playFrom(0)"
       @shuffle="shufflePlay"
+      @play-wave="playPlaylistWave"
       @download="downloadAll"
       @cancel-download="cancelDownload"
       @toggle-pin="library.togglePin(kindNumber)"
@@ -170,6 +171,7 @@ const title = ref("Плейлист");
 const cover = ref<string | null>(null);
 const loading = ref(false);
 const filter = ref("");
+const moving = ref(false);
 const dragFrom = ref<number | null>(null);
 const dragOver = ref<number | null>(null);
 const editing = ref(false);
@@ -314,15 +316,27 @@ function toggleSelectAllRows() {
     : rows.value.map((row) => row.track.id);
 }
 
+const playlistFullId = computed(() => {
+  const pl = library.playlists.find((p) => String(p.kind) === String(props.kind));
+  return pl?.owner_uid ? `${pl.owner_uid}:${props.kind}` : String(props.kind);
+});
+
 function playFrom(index: number) {
-  if (tracks.value.length) void player.playQueue(tracks.value, index);
+  if (tracks.value.length)
+    void player.playQueue(tracks.value, index, {
+      source: { type: "playlist", id: playlistFullId.value },
+    });
 }
 
 function shufflePlay() {
   if (!tracks.value.length) return;
-  void player.playQueue(tracks.value, 0).then(() => {
-    if (!player.shuffle) player.toggleShuffle();
-  });
+  void player
+    .playQueue(tracks.value, 0, {
+      source: { type: "playlist", id: playlistFullId.value },
+    })
+    .then(() => {
+      if (!player.shuffle) player.toggleShuffle();
+    });
 }
 
 function enqueueAll() {
@@ -333,7 +347,10 @@ function enqueueAll() {
 
 function playRowSelection() {
   const list = selectedRowTracks.value;
-  if (list.length) void player.playQueue(list, 0);
+  if (list.length)
+    void player.playQueue(list, 0, {
+      source: { type: "playlist", id: playlistFullId.value },
+    });
 }
 
 function enqueueRowSelection() {
@@ -424,6 +441,16 @@ async function handleBatchRemove(indices: number[]) {
   }
   writeCache(`playlist.${props.kind}`, tracks.value);
   Notify.create({ message: `Удалено треков: ${removed}` });
+}
+
+function playPlaylistWave() {
+  const pl = library.playlists.find((p) => String(p.kind) === String(props.kind));
+  void player.waveByPlaylist({
+    kind: Number(props.kind),
+    title: title.value,
+    owner_uid: pl?.owner_uid ?? null,
+  });
+  void router.push("/wave");
 }
 
 async function playRecommended() {
@@ -517,7 +544,7 @@ async function removeAt(index: number) {
 }
 
 function startReorder(index: number, event: PointerEvent) {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || moving.value) return;
   if (!canReorder.value) {
     Notify.create({
       message: "Сбрось поиск и сортировку, чтобы менять порядок",
@@ -542,7 +569,7 @@ function trackPointer(event: PointerEvent) {
     dragOver.value = index;
   }
   const area = document.querySelector<HTMLElement>(
-    ".playlist-tracks-scroll .q-scrollarea__container",
+    ".playlist-tracks-scroll .track-virtual",
   );
   if (!area) return;
   const bounds = area.getBoundingClientRect();
@@ -557,12 +584,21 @@ async function finishReorder() {
   if (from === null || to === null || from === to) return;
   const track = tracks.value[from];
   if (!track) return;
+  const expected = tracks.value.map(item => item.id);
   const next = [...tracks.value];
   next.splice(from, 1);
   next.splice(to, 0, track);
   tracks.value = next;
-  const ok = await library.moveInPlaylist(kindNumber.value, track, from, to);
-  if (!ok) await load();
+  const kind = kindNumber.value;
+  moving.value = true;
+  try {
+    const ok = await library.moveInPlaylist(kind, expected, from, to);
+    if (kind !== kindNumber.value) return;
+    if (ok) writeCache("playlist." + kind, next);
+    else await load();
+  } finally {
+    moving.value = false;
+  }
 }
 
 function cancelReorder() {

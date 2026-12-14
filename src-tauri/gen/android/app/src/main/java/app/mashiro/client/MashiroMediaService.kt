@@ -29,6 +29,10 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -51,6 +55,14 @@ class MashiroMediaService : MediaSessionService() {
     private var currentTitle: String = ""
     private var currentArtist: String = ""
     private var currentAlbum: String? = null
+    private var recoveryCount = 0
+    private var recoveryTask: Runnable? = null
+
+    private fun cancelRecovery() {
+        recoveryTask?.let { handler.removeCallbacks(it) }
+        recoveryTask = null
+    }
+
     private var currentCoverBitmap: Bitmap? = null
 
     companion object {
@@ -80,6 +92,7 @@ class MashiroMediaService : MediaSessionService() {
         @Volatile var currentRepeatMode: String = "off"
 
         private var pendingPlay: PlayRequest? = null
+        private var pendingNext: PlayRequest? = null
 
         data class PlayRequest(
             val id: String,
@@ -114,6 +127,7 @@ class MashiroMediaService : MediaSessionService() {
                     srv.playInternal(id, title, artist, album, coverUrl, streamUrl, startPositionMs)
                 }
             } else {
+                pendingNext = null
                 pendingPlay = PlayRequest(id, title, artist, album, coverUrl, streamUrl, startPositionMs)
             }
         }
@@ -126,9 +140,23 @@ class MashiroMediaService : MediaSessionService() {
             coverUrl: String?,
             streamUrl: String
         ) {
-            val srv = instance ?: return
+            val srv = instance
+            if (srv == null) {
+                if (pendingPlay != null) pendingNext = PlayRequest(id, title, artist, album, coverUrl, streamUrl, 0)
+                return
+            }
             srv.handler.post {
                 srv.prepareNextInternal(id, title, artist, album, coverUrl, streamUrl)
+            }
+        }
+
+        fun clearUpcoming() {
+            pendingNext = null
+            val srv = instance ?: return
+            srv.handler.post {
+                val player = srv.exoPlayer
+                val first = player.currentMediaItemIndex + 1
+                if (first < player.mediaItemCount) player.removeMediaItems(first, player.mediaItemCount)
             }
         }
 
@@ -136,6 +164,7 @@ class MashiroMediaService : MediaSessionService() {
             cachedIsPlaying = false
             val srv = instance ?: return
             srv.handler.post {
+                srv.cancelRecovery()
                 srv.exoPlayer.pause()
             }
         }
@@ -144,6 +173,11 @@ class MashiroMediaService : MediaSessionService() {
             cachedIsPlaying = true
             val srv = instance ?: return
             srv.handler.post {
+                srv.cancelRecovery()
+                if (srv.exoPlayer.playbackState == Player.STATE_IDLE) {
+                    srv.recoveryCount = 0
+                    srv.exoPlayer.prepare()
+                }
                 srv.exoPlayer.play()
             }
         }
@@ -175,7 +209,11 @@ class MashiroMediaService : MediaSessionService() {
             }
         }
 
+        private var savedVolume = 1f
+        private var savedRate = 1f
+
         fun setVolume(volume: Float) {
+            savedVolume = volume.coerceIn(0f, 1f)
             val srv = instance ?: return
             srv.handler.post {
                 srv.exoPlayer.volume = volume.coerceIn(0f, 1f)
@@ -183,6 +221,7 @@ class MashiroMediaService : MediaSessionService() {
         }
 
         fun setPlaybackRate(rate: Float) {
+            savedRate = rate
             val srv = instance ?: return
             srv.handler.post {
                 srv.exoPlayer.setPlaybackSpeed(rate)
@@ -317,7 +356,15 @@ class MashiroMediaService : MediaSessionService() {
 
         val mediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory, extractorsFactory)
 
-        exoPlayer = ExoPlayer.Builder(this)
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf(TeeAudioProcessor(Spectrum())))
+                .build()
+        }
+        exoPlayer = ExoPlayer.Builder(this, renderers)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -325,6 +372,8 @@ class MashiroMediaService : MediaSessionService() {
             .setSeekForwardIncrementMs(10000)
             .build()
 
+        exoPlayer.volume = savedVolume
+        exoPlayer.setPlaybackSpeed(savedRate)
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 cachedIsPlaying = isPlaying
@@ -340,7 +389,25 @@ class MashiroMediaService : MediaSessionService() {
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 Log.e(TAG, "Playback error for media: " + exoPlayer.currentMediaItem?.mediaId, error)
-                listener?.onPlaybackStateChanged(false, "idle")
+                val transient = error.errorCode in setOf(
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                )
+                val item = exoPlayer.currentMediaItem
+                val stream = item?.localConfiguration?.uri?.scheme in listOf("https", "http")
+                if (transient && stream && exoPlayer.playWhenReady && recoveryCount < 3) {
+                    cancelRecovery()
+                    val retry = Runnable {
+                        if (exoPlayer.currentMediaItem == item && exoPlayer.playWhenReady &&
+                            exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
+                    }
+                    recoveryTask = retry
+                    handler.postDelayed(retry, 1500L shl recoveryCount++)
+                    listener?.onPlaybackStateChanged(false, "buffering")
+                    return
+                }
+                listener?.onPlaybackStateChanged(false, "error")
                 updateNotification(false)
             }
 
@@ -357,7 +424,10 @@ class MashiroMediaService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (mediaItem == null) return
+                cancelRecovery()
+                recoveryCount = 0
                 cachedPositionMs = 0L
+                currentCoverBitmap = null
                 currentTitle = mediaItem.mediaMetadata.title?.toString() ?: ""
                 currentArtist = mediaItem.mediaMetadata.artist?.toString() ?: ""
                 currentAlbum = mediaItem.mediaMetadata.albumTitle?.toString()
@@ -484,6 +554,10 @@ class MashiroMediaService : MediaSessionService() {
         pendingPlay?.let { req ->
             playInternal(req.id, req.title, req.artist, req.album, req.coverUrl, req.streamUrl, req.startPositionMs)
             pendingPlay = null
+            pendingNext?.let { next ->
+                prepareNextInternal(next.id, next.title, next.artist, next.album, next.coverUrl, next.streamUrl)
+                pendingNext = null
+            }
         }
     }
 
@@ -667,12 +741,12 @@ class MashiroMediaService : MediaSessionService() {
         // Avoid re-queueing if current item is already this ID
         if (exoPlayer.currentMediaItem?.mediaId == id) return
 
-        // Avoid re-queueing if next item in playlist is already this ID
-        if (exoPlayer.mediaItemCount > 1 && exoPlayer.getMediaItemAt(1).mediaId == id) return
-
-        // Remove any previously queued upcoming item
-        while (exoPlayer.mediaItemCount > 1) {
-            exoPlayer.removeMediaItem(1)
+        // After an automatic transition the playing item is no longer at index zero.
+        val current = exoPlayer.currentMediaItemIndex
+        if (current > 0) exoPlayer.removeMediaItems(0, current)
+        if (exoPlayer.mediaItemCount > 1) {
+            if (exoPlayer.getMediaItemAt(1).mediaId == id) return
+            exoPlayer.removeMediaItems(1, exoPlayer.mediaItemCount)
         }
 
         val nextItem = buildMediaItem(id, title, artist, album, coverUrl, streamUrl)
@@ -755,6 +829,7 @@ class MashiroMediaService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        cancelRecovery()
         stopProgressTracker()
         try {
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

@@ -2,60 +2,20 @@
   <section id="settings-player" class="settings-group">
     <div class="settings-group-head">
       <h2>Плеер</h2>
-      <p>
-        Вид плеера настраивается прямо на самом плеере — без списков и табличек.
-      </p>
+      <p>Кнопки в полноэкранном плеере расположены слева направо. Стрелками можно поменять их местами.</p>
     </div>
-
-    <div class="setting-row setting-row-column editor-cta">
-      <div class="setting-copy">
-        <b>Режим редактирования</b>
-        <span>
-          Включи его — и меняй плеер живьём: всё обновляется сразу на экране.
-        </span>
-      </div>
-
-      <ul class="editor-steps">
-        <li>
-          <Icon name="mingcute:dots-line" :size="14" />
-          Перетаскивай любую кнопку между левой, центральной и правой частями
-        </li>
-        <li>
-          <Icon name="mingcute:close-line" :size="14" />
-          Лишнее тяни в корзину «Скрытые кнопки», оттуда же возвращай обратно
-        </li>
-        <li>
-          <Icon name="mingcute:fullscreen-line" :size="14" />
-          Верхний край тянет высоту, боковой — ширину блока с треком
-        </li>
-        <li>
-          <Icon name="mingcute:settings-5-line" :size="14" />
-          Ползунки рядом — обложка, иконки, отступы, полоса прогресса
-        </li>
-        <li>
-          <Icon name="mingcute:check-line" :size="14" />
-          «Готово» сохраняет, «Отмена» возвращает всё как было
-        </li>
-      </ul>
-
-      <div class="editor-actions">
-        <button
-          class="btn accent"
-          type="button"
-          @click="ui.togglePlayerEdit(true)"
-        >
-          <Icon name="mingcute:layout-left-line" :size="15" />
-          Редактировать на плеере
-        </button>
-        <span class="editor-hint">
-          Или просто кликни правой кнопкой мыши по пустому месту плеера.
-        </span>
-      </div>
+    <div v-for="(id, index) in controls" :key="id" class="control-row">
+      <Icon :name="meta(id).icon" :size="19" />
+      <span class="col">{{ meta(id).label }}</span>
+      <button class="icon-btn" :disabled="!index" aria-label="Левее" @click="move(index,-1)">←</button>
+      <button class="icon-btn" :disabled="index === controls.length-1" aria-label="Правее" @click="move(index,1)">→</button>
+      <q-checkbox :model-value="ui.playerZone(id) !== 'off'" :disable="id === 'play'"
+        :aria-label="meta(id).label" @update:model-value="ui.setPlayerZone(id,$event ? 'center' : 'off')" />
     </div>
 
     <SettingToggle
       label="Визуализатор"
-      description="Живой спектр звука фоном в нижней панели. Требует воспроизведения."
+      description="Показывать спектр звука под обложкой во время воспроизведения."
       :model-value="ui.settings.playerVisualizer"
       @update:model-value="ui.set('playerVisualizer', $event)"
     />
@@ -69,22 +29,8 @@
 
     <div class="setting-row">
       <div class="setting-copy">
-        <b>Сбросить размеры плеера</b>
-        <span>Высота, отступы и пропорции вернутся к исходным.</span>
-      </div>
-      <button
-        class="settings-reset-button"
-        type="button"
-        @click="ui.resetPlayerLayout()"
-      >
-        Сбросить
-      </button>
-    </div>
-
-    <div class="setting-row">
-      <div class="setting-copy">
         <b>Сбросить раскладку кнопок</b>
-        <span>Кнопки плеера и мини-плеера вернутся на свои места.</span>
+        <span>Восстановить порядок и видимость кнопок плеера.</span>
       </div>
       <button
         class="settings-reset-button"
@@ -101,57 +47,24 @@
 import SettingToggle from "@/components/settings/SettingToggle.vue";
 import { useUiStore } from "@/stores/ui/index";
 
+import { computed } from "vue";
+import { playerButtonCatalog, type PlayerButtonId } from "@/stores/ui/playerButtons";
 const ui = useUiStore();
+const controls = computed(() => ui.settings.playerOrder.filter(id =>
+  ["prev", "next", "shuffle", "repeat", "play"].includes(id)));
+function meta(id: PlayerButtonId) {
+  return playerButtonCatalog.find(item => item.id === id)!;
+}
+function move(index: number, step: number) {
+  const order = [...ui.settings.playerOrder];
+  const a = order.indexOf(controls.value[index]);
+  const b = order.indexOf(controls.value[index + step]);
+  [order[a],order[b]] = [order[b],order[a]];
+  ui.set("playerOrder",order);
+}
 </script>
-
 <style scoped>
-.editor-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  width: 100%;
-  margin: 4px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.editor-steps li {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--fg-dim);
-  font-size: 12.5px;
-  line-height: 1.4;
-}
-
-.editor-steps :deep(svg) {
-  flex: 0 0 auto;
-  color: var(--accent);
-}
-
-.editor-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  width: 100%;
-  margin-top: 12px;
-}
-
-.editor-actions .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.editor-actions .btn.accent {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #fff;
-}
-
-.editor-hint {
-  color: var(--fg-faint);
-  font-size: 12px;
-}
+.control-row { display:flex; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
+.control-row button { min-width:34px; min-height:40px; font-size:19px; }
+.control-row button:disabled { opacity:.25; }
 </style>

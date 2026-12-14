@@ -12,25 +12,17 @@ struct ServerState {
     running: bool,
     port: u16,
     stop_tx: Option<watch::Sender<bool>>,
-    music_dir: PathBuf,
+    key: String,
 }
 
-fn get_state(app: &AppHandle) -> Arc<Mutex<ServerState>> {
+fn get_state(_app: &AppHandle) -> Arc<Mutex<ServerState>> {
     SYNC_STATE
         .get_or_init(|| {
-            let music_dir = app
-                .path()
-                .audio_dir()
-                .or_else(|_| app.path().download_dir())
-                .unwrap_or_else(|_| PathBuf::from("/storage/emulated/0/Music"))
-                .join("Mashiro");
-            let _ = std::fs::create_dir_all(&music_dir);
-
             Arc::new(Mutex::new(ServerState {
                 running: false,
                 port: 8765,
                 stop_tx: None,
-                music_dir,
+                key: String::new(),
             }))
         })
         .clone()
@@ -43,24 +35,33 @@ pub fn get_local_ip() -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn start_sync_server(app: AppHandle) -> Result<String, String> {
+pub async fn start_sync_server(app: AppHandle, dir: Option<String>) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    app.state::<crate::MediaPluginHandle<tauri::Wry>>().0
+        .run_mobile_plugin::<()>("requestNetwork", ()).map_err(|e| e.to_string())?;
+    let ip = get_local_ip().ok_or("Подключитесь к сети Wi-Fi")?;
     let state_arc = get_state(&app);
-    let music_dir = {
+    {
         let state = state_arc.lock().map_err(|e| e.to_string())?;
         if state.running {
-            let ip = get_local_ip().unwrap_or_else(|| "127.0.0.1".to_string());
-            return Ok(format!("http://{}:{}/", ip, state.port));
+            return Ok(format!("http://{ip}:{}/{}/", state.port, state.key));
         }
-        state.music_dir.clone()
-    };
+    }
+    let music_dir = crate::commands::resolve_dir(&app, dir)?;
+    std::fs::create_dir_all(&music_dir).map_err(|e| e.to_string())?;
+    let mut random = [0u8; 8];
+    getrandom::getrandom(&mut random).map_err(|e| e.to_string())?;
+    let key = hex::encode(random);
+    let url = format!("http://{ip}:8765/{key}/");
 
     let port = 8765;
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = SocketAddr::new(ip.parse().map_err(|_| "Нет локального адреса")?, port);
     let listener = TcpListener::bind(addr).await.map_err(|e| e.to_string())?;
 
     let (stop_tx, mut stop_rx) = watch::channel(false);
     {
         let mut state = state_arc.lock().map_err(|e| e.to_string())?;
+        state.key = key.clone();
         state.running = true;
         state.port = port;
         state.stop_tx = Some(stop_tx);
@@ -72,8 +73,9 @@ pub async fn start_sync_server(app: AppHandle) -> Result<String, String> {
             tokio::select! {
                 Ok((socket, _)) = listener.accept() => {
                     let dir = music_dir.clone();
+                    let key = key.clone();
                     tokio::spawn(async move {
-                        let _ = handle_client(socket, dir).await;
+                        let _ = handle_client(socket, dir, key).await;
                     });
                 }
                 _ = stop_rx.changed() => {
@@ -84,12 +86,11 @@ pub async fn start_sync_server(app: AppHandle) -> Result<String, String> {
             }
         }
         if let Ok(mut s) = state_clone.lock() {
-            s.running = false;
+            if s.key == key { s.running = false; }
         }
     });
 
-    let ip = get_local_ip().unwrap_or_else(|| "127.0.0.1".to_string());
-    Ok(format!("http://{}:{}/", ip, port))
+    Ok(url)
 }
 
 #[tauri::command]
@@ -183,7 +184,7 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
 <body>
 <div class="card">
   <h1>Mashiro Wi-Fi Sync</h1>
-  <p>Синхронизация треков с компьютером по домашней сети. Перетащите аудиофайл (.mp3 / .flac), чтобы заменить трек на телефоне.</p>
+  <p>Перетащите аудиофайл, чтобы сохранить его в разделе «На устройстве». Для замены трека укажите его ID.</p>
   
   <div class="dropzone" id="dropzone">
     <div id="dropText">Перетащите сюда аудиофайл или нажмите для выбора</div>
@@ -236,11 +237,12 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
 
     try {
       const id = trackIdInput.value.trim();
-      const filename = id ? `${selectedFile.name.replace(/\.[^/.]+$/, "")} [${id}].mp3` : selectedFile.name;
-      const res = await fetch('/upload?filename=' + encodeURIComponent(filename), {
+      const filename = id ? `${selectedFile.name.replace(/\.[^/.]+$/, "")} [${id}]${selectedFile.name.slice(selectedFile.name.lastIndexOf("."))}` : selectedFile.name;
+      const res = await fetch('upload?filename=' + encodeURIComponent(filename), {
         method: 'POST',
         body: selectedFile
       });
+      if (!res.ok) throw new Error("Проверьте размер и формат аудиофайла");
       const data = await res.json();
       if (data.ok) {
         status.innerText = 'Успешно сохранено на телефоне: ' + data.filename;
@@ -261,7 +263,7 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
 const MAX_HEADER_SIZE: usize = 16 * 1024;
 const MAX_FILE_SIZE: usize = 200 * 1024 * 1024; // 200 MB
 
-async fn handle_client(mut stream: TcpStream, music_dir: PathBuf) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn handle_client(mut stream: TcpStream, music_dir: PathBuf, key: String) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut header_buf = Vec::new();
     let mut header_end = 0;
     let mut temp = [0u8; 2048];
@@ -287,7 +289,7 @@ async fn handle_client(mut stream: TcpStream, music_dir: PathBuf) -> Result<(), 
     let header_str = String::from_utf8_lossy(&header_buf[..header_end]);
     let first_line = header_str.lines().next().unwrap_or("");
 
-    if first_line.starts_with("GET / ") || first_line.starts_with("GET /index.html") {
+    if first_line.starts_with(&format!("GET /{key}/ ")) {
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             HTML_PAGE.len(),
@@ -297,7 +299,7 @@ async fn handle_client(mut stream: TcpStream, music_dir: PathBuf) -> Result<(), 
         return Ok(());
     }
 
-    if first_line.starts_with("POST /upload") {
+    if first_line.starts_with(&format!("POST /{key}/upload?")) {
         let raw_filename = header_str
             .lines()
             .next()
@@ -318,6 +320,11 @@ async fn handle_client(mut stream: TcpStream, music_dir: PathBuf) -> Result<(), 
 
         let filename = sanitize_filename(&raw_filename);
 
+        let ext = filename.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        if !matches!(ext.as_str(), "mp3" | "flac" | "m4a" | "aac" | "ogg" | "wav" | "opus") {
+            stream.write_all(b"HTTP/1.1 415 Unsupported Media Type\r\nConnection: close\r\n\r\n").await?;
+            return Ok(());
+        }
         let content_length = header_str
             .lines()
             .find(|l| l.to_lowercase().starts_with("content-length:"))
@@ -325,7 +332,7 @@ async fn handle_client(mut stream: TcpStream, music_dir: PathBuf) -> Result<(), 
             .and_then(|v| v.trim().parse::<usize>().ok())
             .unwrap_or(0);
 
-        if content_length > MAX_FILE_SIZE {
+        if content_length == 0 || content_length > MAX_FILE_SIZE || header_buf.len() - header_end > content_length {
             let resp = "HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\n\r\n";
             stream.write_all(resp.as_bytes()).await?;
             return Ok(());
@@ -334,7 +341,8 @@ async fn handle_client(mut stream: TcpStream, music_dir: PathBuf) -> Result<(), 
         let initial_body = &header_buf[header_end..];
         let file_path = music_dir.join(&filename);
 
-        let mut file = match tokio::fs::File::create(&file_path).await {
+        let temp_path = file_path.with_extension(format!("{key}.part"));
+        let mut file = match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&temp_path).await {
             Ok(f) => f,
             Err(e) => {
                 let json_body = format!(r#"{{"ok":false,"error":"{}"}}"#, e);
@@ -365,8 +373,14 @@ async fn handle_client(mut stream: TcpStream, music_dir: PathBuf) -> Result<(), 
         }
 
         file.flush().await?;
+        drop(file);
+        if written != content_length {
+            tokio::fs::remove_file(temp_path).await?;
+            return Ok(());
+        }
+        tokio::fs::rename(temp_path, file_path).await?;
 
-        let json_body = format!(r#"{{"ok":true,"filename":"{}"}}"#, filename);
+        let json_body = serde_json::json!({"ok": true, "filename": filename}).to_string();
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             json_body.len(),

@@ -20,6 +20,10 @@
         </div>
 
         <div class="queue-header-actions">
+          <button type="button" class="queue-action-btn" aria-label="Сохранить в плейлист"
+            :disabled="saving" @click="savePlaylist">
+            <Icon name="mingcute:playlist-line" :size="18" />
+          </button>
           <button
             type="button"
             class="queue-action-btn"
@@ -100,7 +104,9 @@ const emit = defineEmits<{
   (e: "update:modelValue", value: boolean): void;
 }>();
 
+import { useSaveQueue } from "@/composables/useSaveQueue";
 const player = usePlayerStore();
+const { saving, savePlaylist } = useSaveQueue();
 const scrollContainer = ref<HTMLElement | null>(null);
 const currentTrackEl = ref<HTMLElement | null>(null);
 
@@ -139,6 +145,10 @@ function clearQueue() {
 </script>
 
 <style scoped>
+:global(.mobile-queue-sheet.q-dialog) {
+  z-index: 10050 !important;
+}
+
 .mobile-queue-sheet :deep(.q-dialog__inner) {
   padding: 0;
 }

@@ -14,16 +14,43 @@ impl Yandex {
         station: &str,
         session_id: Option<&str>,
         queue: &[String],
+        seeds: Option<&[String]>,
+        track_to_start_from: Option<&str>,
     ) -> Result<WaveResponse, String> {
         let (path, body) = match session_id {
             Some(sid) => (
                 format!("/rotor/session/{sid}/tracks"),
                 serde_json::json!({ "queue": queue }),
             ),
-            None => (
-                "/rotor/session/new".to_string(),
-                serde_json::json!({ "seeds": [station], "includeTracksInResponse": true }),
-            ),
+            None => {
+                let mut seeds_vec: Vec<String> = Vec::new();
+                if let Some(custom_seeds) = seeds {
+                    for s in custom_seeds {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() && !seeds_vec.contains(&trimmed.to_string()) {
+                            seeds_vec.push(trimmed.to_string());
+                        }
+                    }
+                }
+                if !seeds_vec.iter().any(|s| s == station) {
+                    seeds_vec.insert(0, station.to_string());
+                }
+
+                let mut payload = serde_json::json!({
+                    "seeds": seeds_vec,
+                    "includeTracksInResponse": true,
+                });
+                if !queue.is_empty() {
+                    payload["queue"] = serde_json::json!(queue);
+                }
+                if let Some(track_from) = track_to_start_from {
+                    let trimmed = track_from.trim();
+                    if !trimmed.is_empty() {
+                        payload["trackToStartFrom"] = serde_json::json!(trimmed);
+                    }
+                }
+                ("/rotor/session/new".to_string(), payload)
+            }
         };
         let result = self.post_value(&path, body).await?;
         let parsed: YRotorSession =
@@ -193,11 +220,15 @@ impl Yandex {
         let settings = value
             .get("settings2")
             .or_else(|| value.get("settings"))
+            .or_else(|| station_obj.get("settings2"))
+            .or_else(|| station_obj.get("settings"))
             .cloned()
             .unwrap_or(serde_json::Value::Null);
         let restrictions = station_obj
             .get("restrictions2")
             .or_else(|| station_obj.get("restrictions"))
+            .or_else(|| value.get("restrictions2"))
+            .or_else(|| value.get("restrictions"))
             .cloned()
             .unwrap_or(serde_json::Value::Null);
 
@@ -224,31 +255,55 @@ impl Yandex {
         mood_energy: Option<&str>,
         diversity: Option<&str>,
     ) -> Result<bool, String> {
-        let mut body = serde_json::Map::new();
-        if let Some(v) = language {
-            body.insert("language".into(), serde_json::Value::String(v.to_string()));
-        }
-        if let Some(v) = mood_energy {
-            body.insert("moodEnergy".into(), serde_json::Value::String(v.to_string()));
-        }
-        if let Some(v) = diversity {
-            body.insert("diversity".into(), serde_json::Value::String(v.to_string()));
-        }
-        if body.is_empty() {
-            return Ok(false);
-        }
+        let body = serde_json::json!({
+            "moodEnergy": mood_energy.unwrap_or("all"),
+            "diversity": diversity.unwrap_or("default"),
+            "language": language.unwrap_or("any"),
+            "type": "rotor",
+        });
 
         let response = self
             .http
             .post(format!("{BASE}/rotor/station/{station}/settings3"))
             .header("Authorization", self.auth())
             .header("X-Yandex-Music-Client", MUSIC_CLIENT)
-            .json(&serde_json::Value::Object(body))
+            .json(&body)
             .send()
             .await
             .map_err(|e| e.to_string())?;
 
         if !response.status().is_success() {
+            // Fallback for stations that use settings2 or settings endpoint
+            let fallback_url = format!("{BASE}/rotor/station/{station}/settings2");
+            if let Ok(res2) = self
+                .http
+                .post(fallback_url)
+                .header("Authorization", self.auth())
+                .header("X-Yandex-Music-Client", MUSIC_CLIENT)
+                .json(&body)
+                .send()
+                .await
+            {
+                if res2.status().is_success() {
+                    return Ok(true);
+                }
+            }
+
+            let fallback_url_legacy = format!("{BASE}/rotor/station/{station}/settings");
+            if let Ok(res3) = self
+                .http
+                .post(fallback_url_legacy)
+                .header("Authorization", self.auth())
+                .header("X-Yandex-Music-Client", MUSIC_CLIENT)
+                .json(&body)
+                .send()
+                .await
+            {
+                if res3.status().is_success() {
+                    return Ok(true);
+                }
+            }
+
             return Err(format!("station settings failed: {}", response.status()));
         }
         Ok(true)
@@ -257,31 +312,129 @@ impl Yandex {
     pub async fn feedback(
         &self,
         station: &str,
+        session_id: Option<&str>,
         kind: &str,
         track_id: Option<&str>,
         batch_id: Option<&str>,
         total: Option<f64>,
+        timestamp: Option<&str>,
     ) -> Result<bool, String> {
-        let mut url = format!("{BASE}/rotor/station/{station}/feedback");
-        if let Some(b) = batch_id {
-            url.push_str(&format!("?batch-id={b}"));
+        let (url, is_session) = match session_id {
+            Some(sid) if !sid.trim().is_empty() => (
+                format!("{BASE}/rotor/session/{sid}/feedback"),
+                true,
+            ),
+            _ => (
+                format!("{BASE}/rotor/station/{station}/feedback"),
+                false,
+            ),
+        };
+
+        // For session feedback, batchId belongs inside JSON body, NOT query params.
+        // For station feedback, batch-id is passed as a query param.
+        let mut final_url = url;
+        if !is_session {
+            if let Some(b) = batch_id {
+                if !b.trim().is_empty() {
+                    final_url.push_str(&format!("?batch-id={b}"));
+                }
+            }
         }
-        let mut body = serde_json::json!({ "type": kind, "from": "mashiro" });
-        if let Some(t) = track_id {
-            body["trackId"] = serde_json::json!(t);
-        }
-        if let Some(s) = total {
-            body["totalPlayedSeconds"] = serde_json::json!(s);
-        }
+
+        let ts = timestamp
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                format_iso_timestamp(now.as_secs())
+            });
+
+        let flat_body = {
+            let mut b = serde_json::json!({
+                "type": kind,
+                "timestamp": ts,
+                "from": "mashiro",
+            });
+            if let Some(t) = track_id {
+                b["trackId"] = serde_json::json!(t);
+            }
+            if let Some(bid) = batch_id {
+                b["batchId"] = serde_json::json!(bid);
+            }
+            if let Some(s) = total {
+                b["totalPlayedSeconds"] = serde_json::json!(s);
+            }
+            b
+        };
+
+        let body = if is_session {
+            let mut event = serde_json::json!({
+                "type": kind,
+                "timestamp": ts,
+            });
+            if let Some(t) = track_id {
+                event["trackId"] = serde_json::json!(t);
+            }
+            if let Some(s) = total {
+                event["totalPlayedSeconds"] = serde_json::json!(s);
+            }
+
+            let mut session_body = serde_json::json!({
+                "event": event,
+                "from": "mashiro",
+            });
+            if let Some(b) = batch_id {
+                session_body["batchId"] = serde_json::json!(b);
+            }
+            session_body
+        } else {
+            flat_body.clone()
+        };
+
         let resp = self
             .http
-            .post(url)
+            .post(&final_url)
             .header("Authorization", self.auth())
+            .header("X-Yandex-Music-Client", MUSIC_CLIENT)
             .json(&body)
             .send()
             .await
             .map_err(|e| e.to_string())?;
+
+        // If session feedback failed, and station is not a contextual seed (e.g. user:onyourwave), attempt fallback
+        if !resp.status().is_success() && is_session && !station.contains(':') && !station.is_empty() {
+            let mut fallback_url = format!("{BASE}/rotor/station/{station}/feedback");
+            if let Some(b) = batch_id {
+                fallback_url.push_str(&format!("?batch-id={b}"));
+            }
+            let _ = self
+                .http
+                .post(fallback_url)
+                .header("Authorization", self.auth())
+                .header("X-Yandex-Music-Client", MUSIC_CLIENT)
+                .json(&flat_body)
+                .send()
+                .await;
+        }
+
         Ok(resp.status().is_success())
+    }
+
+    pub async fn wave_last(&self) -> Result<serde_json::Value, String> {
+        self.get_result("/rotor/wave/last").await
+    }
+
+    pub async fn wave_last_reset(&self) -> Result<bool, String> {
+        self.post_json("/rotor/wave/last/reset").await.map(|_| true)
+    }
+
+    pub async fn wave_settings(&self, seeds: Option<&str>) -> Result<serde_json::Value, String> {
+        let path = match seeds {
+            Some(s) if !s.trim().is_empty() => format!("/rotor/wave/settings?seeds={}", urlencode(s)),
+            _ => "/rotor/wave/settings".to_string(),
+        };
+        self.get_result(&path).await
     }
 
     pub async fn stations(&self) -> Result<Vec<StationDto>, String> {
@@ -347,9 +500,39 @@ fn enum_options(restrictions: &serde_json::Value, key: &str) -> Vec<StationOptio
                         .and_then(|v| v.as_str())
                         .unwrap_or(value)
                         .to_string();
+                    let serialized_seed = item
+                        .get("serializedSeed")
+                        .or_else(|| item.get("serialized_seed"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .or_else(|| {
+                            match key {
+                                "moodEnergy" => Some(format!("settingMoodEnergy:{value}")),
+                                "diversity" => Some(format!("settingDiversity:{value}")),
+                                "language" => Some(format!("settingLanguage:{value}")),
+                                _ => None,
+                            }
+                        });
+                    let unspecified = item
+                        .get("unspecified")
+                        .and_then(|v| v.as_bool())
+                        .or_else(|| {
+                            if value == "all"
+                                || value == "any"
+                                || value == "default"
+                                || name == "Любое"
+                                || name == "Любой"
+                            {
+                                Some(true)
+                            } else {
+                                Some(false)
+                            }
+                        });
                     Some(StationOptionDto {
                         value: value.to_string(),
                         name,
+                        serialized_seed,
+                        unspecified,
                     })
                 })
                 .collect()

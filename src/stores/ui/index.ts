@@ -69,6 +69,7 @@ function load(): InterfaceSettings {
         localStorage.setItem("mashiro.autoplay_migrated_v1", "true");
       } catch {}
     }
+    merged.homeOrder = sanitizeOrder(saved.homeOrder, defaultInterfaceSettings.homeOrder);
     merged.playerButtons = {
       ...defaultPlayerButtonSlots,
       ...(saved.playerButtons || {}),

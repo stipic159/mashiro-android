@@ -1,7 +1,19 @@
 use tauri::{AppHandle, Manager, State};
 
 use crate::state::AppState;
-use crate::yandex::{LyricsDto, StreamDto, Yandex};
+use crate::yandex::{LyricsDto, PlayAudioDto, StreamDto, Yandex};
+
+#[tauri::command]
+pub async fn play_audio(
+    mut payload: PlayAudioDto,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let session = state.session()?;
+    if payload.uid.is_none() {
+        payload.uid = Some(session.uid);
+    }
+    Yandex::new(&session.token).play_audio(&payload).await
+}
 
 #[tauri::command]
 pub async fn get_stream(
@@ -43,6 +55,11 @@ fn safe_name(name: &str) -> String {
 }
 
 fn base_audio_dir(app: &AppHandle) -> std::path::PathBuf {
+    app.path().app_data_dir().map(|dir| dir.join("Music"))
+        .unwrap_or_else(|_| legacy_audio_dir(app))
+}
+
+fn legacy_audio_dir(app: &AppHandle) -> std::path::PathBuf {
     app.path()
         .audio_dir()
         .or_else(|_| app.path().download_dir())
@@ -55,11 +72,74 @@ pub fn default_download_dir(app: AppHandle) -> Result<String, String> {
     Ok(base_audio_dir(&app).to_string_lossy().to_string())
 }
 
-fn resolve_dir(app: &AppHandle, dir: Option<String>) -> Result<std::path::PathBuf, String> {
+pub(crate) fn resolve_dir(app: &AppHandle, dir: Option<String>) -> Result<std::path::PathBuf, String> {
     if let Some(custom) = dir.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
         return Ok(std::path::PathBuf::from(custom));
     }
     Ok(base_audio_dir(app))
+}
+
+fn audio_files(app: &AppHandle, dir: Option<String>) -> Result<Vec<std::path::PathBuf>, String> {
+    let custom = dir.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let root = resolve_dir(app, dir)?;
+    let legacy = legacy_audio_dir(app);
+    let mut roots = vec![root.clone()];
+    if !custom && root != legacy {
+        roots.push(legacy);
+    }
+    let mut files = Vec::new();
+    for folder in roots {
+        if !folder.exists() {
+            continue;
+        }
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(_) if folder != root => continue,
+            Err(err) => return Err(err.to_string()),
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+            if matches!(ext.as_str(), "mp3" | "flac" | "m4a" | "aac" | "ogg" | "wav" | "opus")
+                && entry.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+                files.push(path);
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[tauri::command]
+pub async fn audio_folders(
+    app: AppHandle, add: bool, remove: Option<String>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<tauri::Wry>>() {
+        return plugin.0.run_mobile_plugin("audioFolders", serde_json::json!({
+            "add": add, "remove": remove.unwrap_or_default(),
+        })).map_err(|e| e.to_string());
+    }
+    let _ = (app, add);
+    Err("Папки доступны на Android".into())
+}
+
+#[tauri::command]
+pub async fn import_audio(app: AppHandle, dir: Option<String>) -> Result<(), String> {
+    let dir = resolve_dir(&app, dir)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "android")]
+    if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<tauri::Wry>>() {
+        return plugin.0.run_mobile_plugin("importAudio", serde_json::json!({ "dir": dir }))
+            .map_err(|e| e.to_string());
+    }
+    Err("Выбор аудио доступен на Android".into())
+}
+
+#[tauri::command]
+pub fn local_library(app: AppHandle, dir: Option<String>) -> Result<Vec<String>, String> {
+    Ok(audio_files(&app, dir)?.into_iter()
+        .filter_map(|path| path.file_name()?.to_str().map(String::from))
+        .collect())
 }
 
 #[tauri::command]
@@ -68,15 +148,12 @@ pub fn find_local_track(
     id: String,
     dir: Option<String>,
 ) -> Result<Option<String>, String> {
-    let root = resolve_dir(&app, dir)?;
-    if !root.exists() {
-        return Ok(None);
-    }
     let marker = format!("[{id}]");
-    let entries = std::fs::read_dir(&root).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+    for path in audio_files(&app, dir)? {
+        if let Some(name) = id.strip_prefix("local:") {
+            if path.file_name().and_then(|s| s.to_str()) == Some(name) {
+                return Ok(Some(path.to_string_lossy().to_string()));
+            }
             continue;
         }
         let stem = path
@@ -95,20 +172,8 @@ pub fn get_downloaded_track_ids(
     app: AppHandle,
     dir: Option<String>,
 ) -> Result<Vec<String>, String> {
-    let root = resolve_dir(&app, dir)?;
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
     let mut ids = Vec::new();
-    let entries = match std::fs::read_dir(&root) {
-        Ok(e) => e,
-        Err(_) => return Ok(Vec::new()),
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
+    for path in audio_files(&app, dir)? {
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
             if let Some(start) = stem.rfind('[') {
                 if let Some(end) = stem.rfind(']') {
@@ -147,7 +212,16 @@ pub async fn download_track(
         _ => "mp3",
     };
     let file = target_dir.join(format!("{} [{id}].{ext}", safe_name(&name)));
-    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    if bytes.is_empty() {
+        return Err("Получен пустой аудиофайл".into());
+    }
+    let mut random = [0u8; 8];
+    getrandom::getrandom(&mut random).map_err(|e| e.to_string())?;
+    let temp = target_dir.join(format!("{}.part", hex::encode(random)));
+    if let Err(error) = std::fs::write(&temp, bytes).and_then(|_| std::fs::rename(&temp, &file)) {
+        let _ = std::fs::remove_file(temp);
+        return Err(error.to_string());
+    }
 
     Ok(file.to_string_lossy().to_string())
 }
@@ -212,7 +286,11 @@ pub fn import_local_track(
     let lower = name.to_lowercase();
     let ext = if lower.ends_with(".flac") {
         "flac"
-    } else if lower.ends_with(".m4a") || lower.ends_with(".aac") {
+    } else if lower.ends_with(".opus") {
+        "opus"
+    } else if lower.ends_with(".aac") {
+        "aac"
+    } else if lower.ends_with(".m4a") {
         "m4a"
     } else if lower.ends_with(".ogg") {
         "ogg"
@@ -251,19 +329,8 @@ pub fn remove_local_track(
 
 #[tauri::command]
 pub fn downloads_info(app: AppHandle, dir: Option<String>) -> Result<(u32, u64), String> {
-    let root = resolve_dir(&app, dir)?;
-    if !root.exists() {
-        return Ok((0, 0));
-    }
-    let mut count = 0u32;
-    let mut bytes = 0u64;
-    for entry in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
-        if let Ok(meta) = entry.metadata() {
-            if meta.is_file() {
-                count += 1;
-                bytes += meta.len();
-            }
-        }
-    }
+    let files = audio_files(&app, dir)?;
+    let count = files.len() as u32;
+    let bytes: u64 = files.iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
     Ok((count, bytes / 1024 / 1024))
 }

@@ -46,12 +46,14 @@ export function rememberSeenTracks(seenIds: string[], tracks: Track[]): string[]
 export async function fetchInitialWaveTracks(
   station: string,
   currentSeenIds: string[],
+  seeds?: string[],
 ): Promise<{
   tracks: Track[];
   batchId: string | null;
   sessionId: string | null;
 }> {
-  const history = readCache<string[]>(WAVE_HISTORY_KEY) ?? [];
+  const isPersonal = station === DEFAULT_STATION || station === "personal:collection";
+  const history = isPersonal ? (readCache<string[]>(WAVE_HISTORY_KEY) ?? []) : [];
   const recent = new Set<string>([...history, ...currentSeenIds]);
   const fresh: Track[] = [];
   let batchId: string | null = null;
@@ -61,7 +63,9 @@ export async function fetchInitialWaveTracks(
 
   for (let attempt = 0; attempt < 6 && fresh.length < 8; attempt++) {
     const res = await api.wave(
-      sessionId ? { station, sessionId, queue: delivered } : { station },
+      sessionId
+        ? { station, sessionId, queue: delivered }
+        : { station, seeds: seeds?.length ? seeds : undefined },
     );
     if (res.radio_session_id) sessionId = res.radio_session_id;
     if (!res.tracks.length) break;
@@ -100,6 +104,7 @@ export async function fetchMoreWaveTracks(
   sessionId: string | null,
   currentQueue: Track[],
   seenIds: string[],
+  seeds?: string[],
 ): Promise<{
   freshTracks: Track[];
   batchId: string | null;
@@ -118,7 +123,10 @@ export async function fetchMoreWaveTracks(
             sessionId: latestSessionId,
             queue: currentQueue.map((t) => t.id),
           }
-        : { station },
+        : {
+            station,
+            seeds: seeds?.length ? seeds : undefined,
+          },
     );
     if (res.radio_session_id) latestSessionId = res.radio_session_id;
     if (res.batch_id) latestBatchId = res.batch_id;
@@ -142,6 +150,7 @@ export async function rescueWaveTracks(
   sessionId: string | null,
   currentQueue: Track[],
   playingTrackId?: string,
+  seeds?: string[],
 ): Promise<{
   tracks: Track[];
   batchId: string | null;
@@ -155,7 +164,10 @@ export async function rescueWaveTracks(
             sessionId,
             queue: currentQueue.map((t) => t.id),
           }
-        : { station },
+        : {
+            station,
+            seeds: seeds?.length ? seeds : undefined,
+          },
     );
     const all = dedupeTracks(res.tracks).filter((t) => t.id !== playingTrackId);
     if (!all.length) {

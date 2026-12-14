@@ -34,7 +34,7 @@ src-tauri/gen/android/build/
 src-tauri/gen/android/.tauri/
 src-tauri/gen/android/.cxx/
 src-tauri/gen/android/app/src/main/jniLibs/
-src-tauri/gen/android/app/src/main/assets/assets/
+src-tauri/gen/android/app/src/main/assets/
 
 # env
 .env
@@ -55,6 +55,11 @@ coverage/
 .court/
 .agents/
 .claude/
+
+# Android signing keys
+*.keystore
+*.jks
+keystore.properties
 
 # editors / ide
 .vscode/*

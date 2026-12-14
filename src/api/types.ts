@@ -26,6 +26,8 @@ export interface Track {
   cover_url: string | null;
   cover_url_large?: string | null;
   duration_ms: number | null;
+  preview_duration_ms?: number | null;
+  smart_preview?: boolean;
   available: boolean;
 }
 
@@ -102,6 +104,8 @@ export interface Station {
 export interface StationOption {
   value: string;
   name: string;
+  serialized_seed?: string;
+  unspecified?: boolean;
 }
 
 export interface StationInfo {
@@ -129,6 +133,7 @@ export interface WheelItem {
 export interface AlbumBrief {
   id: string;
   title: string;
+  artist?: string;
   cover_url: string | null;
   year: number | null;
 }
@@ -184,6 +189,14 @@ export interface TrackInfo {
   explicit: boolean;
 }
 
+export interface LyricLineHit {
+  title: string;
+  artist: string;
+  duration_ms: number | null;
+  fragment: string;
+  source: "Genius" | "NetEase";
+}
+
 export interface SearchResult {
   tracks: Track[];
   artists: Artist[];
@@ -196,15 +209,44 @@ export type FeedbackType =
   | "trackFinished"
   | "skip"
   | "like"
-  | "dislike";
+  | "dislike"
+  | "unlike"
+  | "undislike";
 
 export interface FeedbackPayload {
   station_id?: string;
+  session_id?: string | null;
   type: FeedbackType;
   track_id?: string | null;
   batch_id?: string | null;
   total_played_seconds?: number | null;
+  timestamp?: string | null;
 }
+
+export interface PlayAudioPayload {
+  track_id: string;
+  album_id?: string | null;
+  playlist_id?: string | null;
+  from?: string;
+  from_cache?: string | boolean;
+  play_id: string;
+  uid?: number;
+  timestamp: string;
+  client_now?: string;
+  track_length_seconds: number;
+  total_played_seconds: number;
+  end_position_seconds: number;
+}
+
+export interface WaveLast {
+  name?: string | null;
+  description?: string | null;
+  seeds?: string[] | null;
+  station_id?: string | null;
+  id_for_from?: string | null;
+  type?: string | null;
+}
+
 
 export interface GeniusPerson {
   id: number;
@@ -326,4 +368,107 @@ export interface GeniusPersonHit {
   url: string;
   image: string | null;
   verified: boolean;
+}
+
+export interface Trailer {
+  title: string;
+  tracks: Track[];
+}
+
+export interface NeuroItem {
+  id: string;
+  title: string;
+  cover_url: string | null;
+  color: string | null;
+  text_color: string | null;
+}
+
+export interface NeuroStream {
+  title: string;
+  subtitle: string;
+  cover_url: string | null;
+  color: string | null;
+  stream_url: string;
+}
+
+export interface ConcertLocation {
+  id: number;
+  name: string;
+}
+
+export interface ConcertMinPrice {
+  value: number | null;
+  currency: string | null;
+  currency_symbol: string | null;
+}
+
+export interface MetroStation {
+  title: string;
+  line_color: string | null;
+}
+
+export interface ConcertBrief {
+  id: string;
+  title: string;
+  city: string | null;
+  place: string | null;
+  address: string | null;
+  datetime: string | null;
+  content_rating: string | null;
+  image_url: string | null;
+  afisha_url: string | null;
+  data_session_id: string | null;
+  min_price: ConcertMinPrice | null;
+  event_type: string | null;
+}
+
+export interface ConcertPlace {
+  place: string | null;
+  city: string | null;
+  address: string | null;
+  metro_stations: MetroStation[];
+  map_image_url: string | null;
+  map_url: string | null;
+}
+
+export interface ConcertPage {
+  id: string;
+  title: string;
+  artist_id: string | null;
+  artist_name: string | null;
+  artist_cover_url: string | null;
+  city: string | null;
+  place: string | null;
+  address: string | null;
+  datetime: string | null;
+  content_rating: string | null;
+  image_url: string | null;
+  afisha_url: string | null;
+  data_session_id: string | null;
+  color: string | null;
+  covers: string[];
+  description: string | null;
+  description_source: string | null;
+  min_price: ConcertMinPrice | null;
+  venue: ConcertPlace | null;
+  artist_tracks: Track[];
+  artist_concerts: ConcertBrief[];
+}
+
+export interface Clip {
+  id: string;
+  title: string;
+  cover_url: string | null;
+  duration_ms: number | null;
+  video_url: string | null;
+  hls_url: string | null;
+  embed_url: string | null;
+  track_id: string | null;
+  artists: Artist[];
+}
+
+export interface ClipStream {
+  hls_url: string | null;
+  video_url: string | null;
+  duration_ms: number | null;
 }

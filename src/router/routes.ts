@@ -16,6 +16,11 @@ const routes: RouteRecordRaw[] = [
         component: () => import("@/pages/HomePage.vue"),
       },
       {
+        path: "local",
+        name: "local",
+        component: () => import("@/pages/LocalMusicPage.vue"),
+      },
+      {
         path: "wave",
         name: "wave",
         component: () => import("@/pages/WavePage.vue"),
@@ -79,6 +84,17 @@ const routes: RouteRecordRaw[] = [
         name: "artist",
         component: () => import("@/pages/ArtistPage.vue"),
         props: true,
+      },
+      {
+        path: "concerts",
+        name: "concerts",
+        component: () => import("@/pages/ConcertsPage.vue"),
+      },
+      {
+        path: "concert/:id",
+        name: "concert",
+        component: () => import("@/pages/ConcertPage.vue"),
+        props: (route: any) => ({ id: route.params.id, artistId: route.query.artistId }),
       },
       {
         path: "album/:id",

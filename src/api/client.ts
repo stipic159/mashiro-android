@@ -2,8 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AiArtistResult,
   AiTrackResult,
+  AlbumBrief,
   AlbumPage,
   ArtistPage,
+  Clip,
+  ClipStream,
+  ConcertBrief,
+  ConcertLocation,
+  ConcertPage,
   FeedbackPayload,
   GeniusArtist,
   GeniusHit,
@@ -11,8 +17,11 @@ import type {
   GeniusSong,
   LrcLyrics,
   Lyrics,
+  NeuroItem,
+  NeuroStream,
   Playlist,
   PlaylistMembership,
+  PlayAudioPayload,
   Quality,
   Profile,
   SearchResult,
@@ -21,22 +30,42 @@ import type {
   Stream,
   Track,
   TrackInfo,
+  Trailer,
+  WaveLast,
   WaveResponse,
   WheelItem,
 } from "./types";
+
+import { folderAudio } from "@/lib/localMusic";
 
 const TOKEN_KEY = "mashiro.token";
 
 const ENV_TOKEN =
   (import.meta.env.VITE_YM_TOKEN as string | undefined)?.trim() || null;
 
+let sessionToken: string | null = null;
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY) || ENV_TOKEN;
+  return sessionToken;
 }
 
-export function setToken(token: string | null): void {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+export async function accountSecret(name: "music" | "genius" | "share", value?: string) {
+  const result = await invoke<{ value?: string }>("account_secret", { name, value: value ?? null });
+  return result.value || "";
+}
+
+export async function restoreToken() {
+  const legacy = localStorage.getItem(TOKEN_KEY);
+  sessionToken = legacy || ENV_TOKEN;
+  const stored = await accountSecret("music");
+  if (stored) sessionToken = stored;
+  else if (legacy) await accountSecret("music", legacy);
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+export async function setToken(token: string | null) {
+  sessionToken = token;
+  localStorage.removeItem(TOKEN_KEY);
+  await accountSecret("music", token || "");
 }
 
 export class ApiError extends Error {
@@ -58,23 +87,73 @@ async function call<T>(
 }
 
 export const api = {
+  shareLink: (url: string) => call<void>("share_link", { url }),
+  shareTrack: (input: {
+    id: string; title: string; artist: string; album: string; cover: string;
+    duration: number; source: string; server: string; token: string;
+  }) => call<string>("share_track", input),
   login: (token: string) => call<Profile>("auth_login", { token }),
   me: () => call<Profile>("auth_me"),
   logout: () => call<void>("auth_logout"),
 
-  wave: (opts?: { station?: string; sessionId?: string; queue?: string[] }) => {
+  wave: (opts?: {
+    station?: string;
+    sessionId?: string;
+    queue?: string[];
+    seeds?: string[];
+    trackToStartFrom?: string;
+  }) => {
     const args: Record<string, unknown> = {};
     if (opts?.station) args.station = opts.station;
     if (opts?.sessionId) args.session = opts.sessionId;
     if (opts?.queue?.length) args.queue = opts.queue;
+    if (opts?.seeds?.length) args.seeds = opts.seeds;
+    if (opts?.trackToStartFrom) args.track_to_start_from = opts.trackToStartFrom;
     return call<WaveResponse>("get_wave", args);
   },
+
+  playAudio: (payload: PlayAudioPayload) =>
+    call<boolean>("play_audio", { payload }),
+
+  getMusicHistory: (count = 50) =>
+    call<unknown>("get_music_history", { count }),
+
+  getWaveLast: () => call<WaveLast | null>("get_wave_last"),
+
+  waveLastReset: () => call<boolean>("wave_last_reset"),
+
+  getWaveSettings: (seeds?: string) =>
+    call<unknown>("get_wave_settings", { seeds: seeds || null }),
 
   wheel: () => call<WheelItem[]>("get_wheel"),
 
   artist: (id: string) => call<ArtistPage>("get_artist", { id }),
 
   artistTracks: (id: string) => call<Track[]>("get_artist_tracks", { id }),
+
+  artistConcerts: (id: string) =>
+    call<ConcertBrief[]>("get_artist_concerts", { id }),
+
+  concertsFeed: (locations?: number[] | null) =>
+    call<ConcertBrief[]>("get_concerts_feed", {
+      locations: locations && locations.length ? locations : null,
+    }),
+
+  concertLocations: () => call<ConcertLocation[]>("get_concert_locations"),
+
+  concert: (id: string, artistId?: string | null) =>
+    call<ConcertPage>("get_concert", { id, artist_id: artistId ?? null }),
+
+  artistClips: (artistId: string) =>
+    call<Clip[]>("get_artist_clips", { id: artistId }),
+
+  clip: (clipId: string) => call<Clip>("get_clip", { id: clipId }),
+
+  clipStream: (clipId: string, embedUrl?: string | null) =>
+    call<ClipStream>("get_clip_stream", {
+      id: clipId,
+      embed_url: embedUrl ?? null,
+    }),
 
   aiCheckArtists: (ids: string[]) =>
     call<AiArtistResult[]>("ai_check_artists", { ids }),
@@ -83,6 +162,20 @@ export const api = {
     call<AiTrackResult[]>("ai_check_tracks", { ids }),
 
   album: (id: string) => call<AlbumPage>("get_album", { id }),
+
+  newReleases: () => call<AlbumBrief[]>("get_new_releases"),
+
+  neuroItems: () => call<NeuroItem[]>("get_neuro_items"),
+
+  neuroStream: (station: string) =>
+    call<NeuroStream>("get_neuro_stream", { station }),
+
+  trailer: (kind: string, id: string, uid: number | null = null) =>
+    call<Trailer>("get_trailer", { kind, id, uid }),
+
+  searchLine: (query: string) => call<import("./types").LyricLineHit[]>("search_lyric_line", { query }),
+  playlistAddTracks: (kind: number, tracks: [string, string][]) =>
+    call<boolean>("playlist_add_tracks", { kind, tracks }),
 
   search: (text: string) => call<SearchResult>("search_tracks", { text }),
 
@@ -114,20 +207,8 @@ export const api = {
       at,
     }),
 
-  playlistMove: (
-    kind: number | string,
-    id: string,
-    album: string,
-    from: number,
-    to: number,
-  ) =>
-    call<boolean>("playlist_move_track", {
-      kind: Number(kind),
-      id,
-      album,
-      from,
-      to,
-    }),
+  playlistMove: (kind: number, expected: string[], from: number, to: number) =>
+    call<boolean>("playlist_move_track", { kind, expected, from, to }),
 
   download: (
     id: string,
@@ -142,7 +223,7 @@ export const api = {
     call<string>("download_image", { url, name }),
 
   findLocalTrack: (id: string, dir?: string | null) =>
-    call<string | null>("find_local_track", { id, dir: dir || null }),
+    id.startsWith("local:tree:") ? folderAudio(id) : call<string | null>("find_local_track", { id, dir: dir || null }),
 
   getDownloadedTrackIds: (dir?: string | null) =>
     call<string[]>("get_downloaded_track_ids", { dir: dir || null }),
@@ -164,7 +245,9 @@ export const api = {
   removeLocalTrack: (id: string, dir?: string | null) =>
     call<boolean>("remove_local_track", { id, dir: dir || null }),
 
-  startSyncServer: () => call<string>("start_sync_server"),
+  importAudio: (dir?: string) => call<void>("import_audio", { dir: dir || null }),
+  localLibrary: (dir?: string) => call<string[]>("local_library", { dir: dir || null }),
+  startSyncServer: (dir?: string) => call<string>("start_sync_server", { dir: dir || null }),
   stopSyncServer: () => call<void>("stop_sync_server"),
   isSyncServerRunning: () => call<boolean>("is_sync_server_running"),
 
@@ -184,7 +267,12 @@ export const api = {
   }) => call<{ ok: boolean }>("set_station_settings", { payload }),
 
   sendFeedback: (payload: FeedbackPayload) =>
-    call<{ ok: boolean }>("wave_feedback", { payload }),
+    call<{ ok: boolean }>("wave_feedback", {
+      payload: {
+        timestamp: payload.timestamp ?? new Date().toISOString(),
+        ...payload,
+      },
+    }),
 
   searchSuggest: (text: string) => call<string[]>("search_suggest", { text }),
 
@@ -223,7 +311,7 @@ export const api = {
 
   trackInfo: (id: string) => call<TrackInfo>("get_track_info", { id }),
 
-  stream: (id: string, quality: Quality = "lossless") =>
+  stream: (id: string, quality: Quality | "smart_preview" = "lossless") =>
     call<Stream>("get_stream", { id, quality }),
 
   prefetchStream: (url: string) => call<void>("prefetch_stream", { url }),

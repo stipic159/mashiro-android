@@ -1,10 +1,11 @@
 <template>
   <q-page class="home-page">
     <q-scroll-area class="home-scroll">
-      <div class="home-content">
+      <div class="home-content" style="display: flex; flex-direction: column">
         <div class="h1">{{ greeting }}</div>
 
         <div class="home-actions">
+          <button class="btn" type="button" @click="router.push('/playlists')">Коллекция</button>
           <button class="btn-solid" type="button" @click="openWave">
             <Icon name="mingcute:wave-line" :size="15" />
             <span>Моя волна</span>
@@ -15,15 +16,21 @@
             <span>Мне нравится</span>
           </button>
 
+          <button class="btn" type="button" @click="router.push('/concerts')">
+            <Icon name="mingcute:calendar-line" :size="15" />
+            <span>Концерты</span>
+          </button>
+
           <button class="btn" type="button" @click="router.push('/library')">
             <Icon name="mingcute:search-2-line" :size="15" />
             <span>Поиск в библиотеке</span>
           </button>
         </div>
 
-        <template v-if="visiblePlaylists.length">
+        <section v-if="visiblePlaylists.length && !ui.settings.homeHidden.includes('playlists')"
+          :style="{ order: ui.settings.homeOrder.indexOf('playlists') + 1, minWidth: 0 }">
           <div class="home-section-head">
-            <div class="h2">Твои плейлисты</div>
+            <div class="h2">{{ ui.settings.homeLabels.playlists || homeBlocks.playlists }}</div>
             <button
               class="more-link"
               type="button"
@@ -143,11 +150,12 @@
               </div>
             </div>
           </div>
-        </template>
+        </section>
 
-        <template v-if="picks.length">
+        <section v-if="picks.length && !ui.settings.homeHidden.includes('picks')"
+          :style="{ order: ui.settings.homeOrder.indexOf('picks') + 1, minWidth: 0 }">
           <div class="home-section-head">
-            <div class="h2">Новое для тебя</div>
+            <div class="h2">{{ ui.settings.homeLabels.picks || homeBlocks.picks }}</div>
           </div>
 
           <div class="row q-col-gutter-md">
@@ -218,11 +226,12 @@
               </div>
             </div>
           </div>
-        </template>
+        </section>
 
-        <template v-if="waves.length">
+        <section v-if="waves.length && !ui.settings.homeHidden.includes('waves')"
+          :style="{ order: ui.settings.homeOrder.indexOf('waves') + 1, minWidth: 0 }">
           <div class="home-section-head">
-            <div class="h2">Волны по настроению</div>
+            <div class="h2">{{ ui.settings.homeLabels.waves || homeBlocks.waves }}</div>
             <button
               class="more-link"
               type="button"
@@ -279,7 +288,111 @@
               </div>
             </div>
           </div>
-        </template>
+        </section>
+
+        <!-- New Releases -->
+        <section v-if="releases.length && !ui.settings.homeHidden.includes('releases')"
+          :style="{ order: ui.settings.homeOrder.indexOf('releases') + 1, minWidth: 0 }">
+          <div class="home-section-head q-mt-lg">
+            <div class="h2">{{ ui.settings.homeLabels.releases || homeBlocks.releases }}</div>
+          </div>
+
+          <div class="row q-col-gutter-md no-wrap overflow-x-auto q-pb-sm">
+            <div
+              v-for="rel in releases.slice(0, 16)"
+              :key="rel.id"
+              class="col-auto"
+            >
+              <div
+                class="card home-card"
+                style="width: 150px"
+                @click="router.push(`/album/${rel.id}`)"
+              >
+                <div class="cover home-card-art">
+                  <img
+                    v-if="rel.cover_url"
+                    loading="lazy"
+                    decoding="async"
+                    :src="rel.cover_url"
+                  />
+                  <Icon v-else name="mingcute:album-line" :size="24" class="faint" />
+
+                  <button
+                    class="home-card-play"
+                    type="button"
+                    title="Слушать альбом"
+                    @click.stop="playRelease(rel)"
+                  >
+                    <Icon name="mingcute:play-fill" :size="16" />
+                  </button>
+                </div>
+
+                <div class="t-13 w-500 ellipsis q-mt-sm">{{ rel.title }}</div>
+                <div class="faint t-11 ellipsis">{{ rel.artist || 'Альбом' }}</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Concerts -->
+        <section v-if="concerts.length && !ui.settings.homeHidden.includes('concerts')"
+          :style="{ order: ui.settings.homeOrder.indexOf('concerts') + 1, minWidth: 0 }">
+          <div class="home-section-head q-mt-lg">
+            <div class="h2">{{ ui.settings.homeLabels.concerts || homeBlocks.concerts }}</div>
+            <button
+              class="more-link"
+              type="button"
+              @click="router.push('/concerts')"
+            >
+              <span>Все {{ concerts.length }}</span>
+              <Icon name="mingcute:right-line" :size="14" />
+            </button>
+          </div>
+
+          <div class="row q-col-gutter-md no-wrap overflow-x-auto q-pb-sm">
+            <div
+              v-for="c in concerts.slice(0, 8)"
+              :key="c.id"
+              class="col-auto"
+            >
+              <ConcertCard :concert="c" width="220px" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Neuromusic -->
+        <section v-if="neuroItems.length && !ui.settings.homeHidden.includes('neuro')"
+          :style="{ order: ui.settings.homeOrder.indexOf('neuro') + 1, minWidth: 0 }">
+          <div class="home-section-head q-mt-lg">
+            <div>
+              <div class="h2">{{ ui.settings.homeLabels.neuro || homeBlocks.neuro }}</div>
+              <div class="faint t-12 q-mt-xs">Бесконечные генеративные фоновые потоки</div>
+            </div>
+          </div>
+
+          <div class="row q-col-gutter-sm no-wrap overflow-x-auto q-pb-sm">
+            <div
+              v-for="n in neuroItems"
+              :key="n.id"
+              class="col-auto"
+            >
+              <button
+                type="button"
+                class="neuro-card"
+                :style="n.color ? { background: n.color } : {}"
+                @click="playNeuro(n)"
+              >
+                <div class="neuro-card-icon">
+                  <Icon
+                    :name="neuro.item?.id === n.id && neuro.playing ? 'mingcute:pause-fill' : 'mingcute:play-fill'"
+                    :size="16"
+                  />
+                </div>
+                <span class="neuro-card-title">{{ n.title }}</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
         <div v-if="loading" class="q-mt-xl">
           <q-spinner size="24px" color="primary" />
@@ -294,27 +407,110 @@ import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Notify } from "quasar";
 import { api } from "@/api/client";
-import type { Playlist, Track, WheelItem } from "@/api/types";
+import type { AlbumBrief, ConcertBrief, NeuroItem, Playlist, Track, WheelItem } from "@/api/types";
 import { artistNames, plural } from "@/lib/format";
 import { askConfirm, askText } from "@/lib/dialogs";
 import { readCache, swr, writeCache } from "@/lib/cache";
+import { neuro, startNeuro } from "@/lib/neuro";
 import { useLibraryStore } from "@/stores/library";
 import { usePlayerStore } from "@/stores/player/index";
+import ConcertCard from "@/components/common/ConcertCard.vue";
 
+import { homeBlocks } from "@/stores/ui/defaults";
+import { useUiStore } from "@/stores/ui";
+const ui = useUiStore();
 const router = useRouter();
 const player = usePlayerStore();
 const library = useLibraryStore();
 const playlists = ref<Playlist[]>([]);
 const wheel = ref<WheelItem[]>([]);
+const releases = ref<AlbumBrief[]>([]);
+const concerts = ref<ConcertBrief[]>([]);
+const neuroItems = ref<NeuroItem[]>([]);
 const loading = ref(false);
+
+function playNeuro(item: NeuroItem) {
+  if (neuro.item?.id === item.id && neuro.playing) {
+    Notify.create({ message: "Уже играет: " + item.title });
+    return;
+  }
+  void startNeuro(item);
+}
+
+async function playRelease(rel: AlbumBrief) {
+  try {
+    const page = await api.album(rel.id);
+    if (page?.tracks?.length) {
+      await player.playQueue(page.tracks, 0, {
+        source: { type: "album", id: String(rel.id) },
+      });
+    }
+  } catch {
+    Notify.create({ message: "Не удалось загрузить альбом" });
+  }
+}
 
 const visiblePlaylists = computed(() =>
   playlists.value.filter((pl) => !library.isHidden(pl.kind)),
 );
 
-const waves = computed(() =>
-  wheel.value.filter((item) => item.kind === "wave"),
-);
+const FALLBACK_WAVES: WheelItem[] = [
+  {
+    id: "user:onyourwave",
+    kind: "wave",
+    name: "Моя волна",
+    description: "Бесконечный поток музыки под твоё настроение",
+    cover_url: null,
+    color: "#ff3355",
+    station: "user:onyourwave",
+    artists: [],
+  },
+  {
+    id: "personal:collection",
+    kind: "wave",
+    name: "Коллекция",
+    description: "Треки из твоей медиатеки и похожие",
+    cover_url: null,
+    color: "#7952b3",
+    station: "personal:collection",
+    artists: [],
+  },
+  {
+    id: "mood:all",
+    kind: "wave",
+    name: "По настроению",
+    description: "Бодрое, спокойное, весёлое или грустное",
+    cover_url: null,
+    color: "#00aaff",
+    station: "mood:all",
+    artists: [],
+  },
+  {
+    id: "genre:all",
+    kind: "wave",
+    name: "По жанру",
+    description: "Рок, поп, электроника, хип-хоп и другое",
+    cover_url: null,
+    color: "#ff8800",
+    station: "genre:all",
+    artists: [],
+  },
+  {
+    id: "activity:all",
+    kind: "wave",
+    name: "Под занятие",
+    description: "Для работы, тренировок, дороги или отдыха",
+    cover_url: null,
+    color: "#20c997",
+    station: "activity:all",
+    artists: [],
+  },
+];
+
+const waves = computed(() => {
+  const fromWheel = wheel.value.filter((item) => item.kind === "wave");
+  return fromWheel.length ? fromWheel : FALLBACK_WAVES;
+});
 const picks = computed(() =>
   wheel.value.filter((item) => item.kind !== "wave"),
 );
@@ -328,6 +524,9 @@ const greeting = computed(() => {
 });
 
 function openWave() {
+  if (!player.current || !player.isWave) {
+    void player.startWave();
+  }
   void router.push("/wave");
 }
 
@@ -433,5 +632,57 @@ onMounted(() => {
       loading.value = false;
     },
   });
+
+  releases.value = readCache<AlbumBrief[]>("home.releases") ?? [];
+  void swr<AlbumBrief[]>("home.releases", () => api.newReleases(), {
+    onData: (data) => {
+      releases.value = data;
+    },
+  });
+
+  concerts.value = readCache<ConcertBrief[]>("home.concerts") ?? [];
+  void swr<ConcertBrief[]>("home.concerts", () => api.concertsFeed(), {
+    onData: (data) => {
+      concerts.value = data;
+    },
+  });
+
+  neuroItems.value = readCache<NeuroItem[]>("home.neuro") ?? [];
+  void swr<NeuroItem[]>("home.neuro", () => api.neuroItems(), {
+    onData: (data) => {
+      neuroItems.value = data;
+    },
+  });
 });
 </script>
+
+<style scoped>
+.neuro-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 16px;
+  border-radius: 14px;
+  border: 0;
+  background: var(--surface-2);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.15s ease, filter 0.15s ease;
+  white-space: nowrap;
+}
+.neuro-card:active {
+  transform: scale(0.96);
+}
+.neuro-card-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+</style>

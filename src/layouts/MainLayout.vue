@@ -366,7 +366,8 @@
 
     <q-page-container
       v-if="!panels.hidden"
-      :style="isMobile ? { paddingBottom: '124px', position: 'relative' } : { position: 'relative' }"
+      :class="{ 'phone-pages': isMobile, 'with-player': isMobile && !!player.current }"
+      style="position:relative"
     >
       <router-view v-slot="{ Component, route: current }">
         <Transition name="page" mode="out-in">
@@ -396,7 +397,10 @@
     <TogetherDock />
     <MobileFullscreenPlayer v-if="isMobile" />
     <FullscreenPlayer v-else />
+    <NeuroPlayer />
     <TrackLyricsDialog />
+    <TrailerDialog />
+    <VideoPlayerModal />
     <AppDialog />
   </q-layout>
 </template>
@@ -418,13 +422,16 @@ import LyricsPanel from "@/components/LyricsPanel.vue";
 import PlayerBar from "@/components/PlayerBar.vue";
 import TogetherDock from "@/components/together/TogetherDock.vue";
 import TrackLyricsDialog from "@/components/TrackLyricsDialog.vue";
+import TrailerDialog from "@/components/dialog/TrailerDialog.vue";
+import VideoPlayerModal from "@/components/player/VideoPlayerModal.vue";
+import NeuroPlayer from "@/components/player/NeuroPlayer.vue";
 import AppDialog from "@/components/AppDialog.vue";
 import MobileHeader from "@/components/mobile/MobileHeader.vue";
 import MobileBottomNav from "@/components/mobile/MobileBottomNav.vue";
 import MobileMiniPlayer from "@/components/mobile/MobileMiniPlayer.vue";
 import MobileFullscreenPlayer from "@/components/mobile/MobileFullscreenPlayer.vue";
 import { useMobile } from "@/composables/useMobile";
-import { trackLyricsDialog } from "@/lib/dialogs";
+import { trackLyricsDialog, trailerDialog } from "@/lib/dialogs";
 import { useAuthStore } from "@/stores/auth";
 import { useLibraryStore } from "@/stores/library";
 import { usePanelsStore } from "@/stores/panels";
@@ -618,6 +625,7 @@ watch(
   () => {
     player.closeLyrics();
     trackLyricsDialog.open = false;
+    trailerDialog.open = false;
     document.documentElement.dataset.route = route.path.startsWith("/settings")
       ? "settings"
       : route.path.replace(/^\//, "").split("/")[0] || "home";

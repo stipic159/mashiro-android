@@ -58,6 +58,15 @@
                   <span>Волна по альбому</span>
                 </button>
 
+                <TrailerButton
+                  kind="album"
+                  :id="album.id"
+                  :heading="album.title"
+                  :subtitle="album.artists?.[0]?.name"
+                  :cover="album.cover_url"
+                  :play-full="() => playFrom(0)"
+                />
+
                 <button
                   class="icon-btn"
                   :class="{ on: albumLiked }"
@@ -261,6 +270,7 @@ import { Notify } from "quasar";
 import { useRouter } from "vue-router";
 import LazyTracks from "@/components/LazyTracks.vue";
 import TrackRow from "@/components/TrackRow.vue";
+import TrailerButton from "@/components/common/TrailerButton.vue";
 import { api } from "@/api/client";
 import type { AlbumPage } from "@/api/types";
 import { plural } from "@/lib/format";
@@ -331,7 +341,10 @@ function toggleSelectAll() {
 
 function playSelected() {
   const list = selectedTracks.value;
-  if (list.length) void player.playQueue(list, 0);
+  if (list.length)
+    void player.playQueue(list, 0, {
+      source: { type: "album", id: String(props.id) },
+    });
 }
 
 function enqueueSelected() {
@@ -356,7 +369,9 @@ async function moveAllTo(kind: number | string) {
 function playFrom(i: number) {
   const tracks = album.value?.tracks || [];
   if (!tracks.length) return;
-  void player.playQueue(tracks, i);
+  void player.playQueue(tracks, i, {
+    source: { type: "album", id: String(props.id) },
+  });
 }
 
 const firstArtistId = computed(() => album.value?.artists?.[0]?.id ?? "");
@@ -369,7 +384,8 @@ function enqueueAll() {
 }
 
 function playAlbumWave() {
-  void player.startWave(`album:${props.id}`, album.value?.title);
+  if (!album.value) return;
+  void player.waveByAlbum({ id: props.id, title: album.value.title });
   void router.push("/wave");
 }
 
@@ -380,9 +396,13 @@ function openArtist() {
 function shufflePlay() {
   const tracks = album.value?.tracks || [];
   if (!tracks.length) return;
-  void player.playQueue(tracks, 0).then(() => {
-    if (!player.shuffle) player.toggleShuffle();
-  });
+  void player
+    .playQueue(tracks, 0, {
+      source: { type: "album", id: String(props.id) },
+    })
+    .then(() => {
+      if (!player.shuffle) player.toggleShuffle();
+    });
 }
 
 async function load() {

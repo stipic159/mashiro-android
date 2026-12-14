@@ -17,9 +17,24 @@
         <span>Моя волна по треку</span>
       </div>
 
+      <div
+        v-if="track.artists && track.artists.length > 0 && track.artists[0]?.id"
+        class="menu-item"
+        v-close-popup
+        @click="playArtistWave"
+      >
+        <Icon name="mingcute:wave-line" :size="18" />
+        <span>Волна по артисту ({{ track.artists[0]?.name }})</span>
+      </div>
+
       <div class="menu-item" v-close-popup @click="playSimilar">
         <Icon name="mingcute:route-line" :size="18" />
         <span>Похожие треки</span>
+      </div>
+
+      <div class="menu-item" v-close-popup @click="showTrailer">
+        <Icon name="mingcute:video-line" :size="18" />
+        <span>Трейлер</span>
       </div>
 
       <div class="menu-item" v-close-popup @click="download">
@@ -263,12 +278,13 @@
 </template>
 
 <script setup lang="ts">
+import { openShare } from "@/lib/share";
 import { computed, onMounted, ref } from "vue";
 import { Notify } from "quasar";
 import { useRouter } from "vue-router";
 import { api } from "@/api/client";
 import type { Track, TrackInfo } from "@/api/types";
-import { openTrackLyrics } from "@/lib/dialogs";
+import { openTrackLyrics, openTrailerDialog } from "@/lib/dialogs";
 import { artistNames, formatDuration } from "@/lib/format";
 import { useLibraryStore } from "@/stores/library";
 import { usePlayerStore } from "@/stores/player/index";
@@ -343,6 +359,12 @@ const rows = computed(() => {
   return list;
 });
 
+function playArtistWave() {
+  const artist = props.track.artists?.[0];
+  if (!artist?.id) return;
+  void player.waveByArtist({ id: artist.id, name: artist.name });
+}
+
 async function playSimilar() {
   try {
     const list = await api.similarTracks(props.track.id);
@@ -355,6 +377,17 @@ async function playSimilar() {
   } catch {
     Notify.create({ message: "Не удалось загрузить похожие треки" });
   }
+}
+
+function showTrailer() {
+  openTrailerDialog({
+    kind: "track",
+    id: props.track.id,
+    heading: "Трейлер трека",
+    subtitle: props.track.title,
+    cover: props.track.cover_url_large || props.track.cover_url,
+    playFull: () => player.playQueue([props.track], 0),
+  });
 }
 
 async function openInfo() {
@@ -459,16 +492,8 @@ async function download() {
   }
 }
 
-async function share() {
-  const link = props.track.album_id
-    ? `https://music.yandex.ru/album/${props.track.album_id}/track/${props.track.id}`
-    : `https://music.yandex.ru/track/${props.track.id}`;
-  try {
-    await navigator.clipboard.writeText(link);
-    Notify.create({ message: "Ссылка скопирована" });
-  } catch {
-    Notify.create({ message: link });
-  }
+function share() {
+  openShare(props.track);
 }
 
 function showLyrics() {

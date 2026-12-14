@@ -9,12 +9,14 @@ export interface PlayerState {
   sourceQueue: Track[];
   index: number;
   current: Track | null;
+  lyricDelays: Record<string, number>;
   isPlaying: boolean;
   progress: number;
   duration: number;
   volume: number;
   muted: boolean;
   quality: Quality;
+  previewMode: boolean;
   playbackRate: number;
   repeat: RepeatMode;
   shuffle: boolean;
@@ -27,6 +29,16 @@ export interface PlayerState {
   loading: boolean;
   waveBatchId: string | null;
   waveSessionId: string | null;
+  waveSettings: {
+    moodEnergy: string | null;
+    diversity: string | null;
+    language: string | null;
+  };
+  waveSeeds: string[];
+  currentPlayId: string | null;
+  playStartedAt: string | null;
+  playbackSource: { type: string; id?: string } | null;
+  playedSeconds: number;
   isWave: boolean;
   stationId: string | null;
   stationName: string | null;
@@ -53,12 +65,14 @@ export function createInitialPlayerState(): PlayerState {
     sourceQueue: [],
     index: -1,
     current: null,
+    lyricDelays: {},
     isPlaying: false,
     progress: 0,
     duration: 0,
     volume: 1,
     muted: false,
     quality: "lossless",
+    previewMode: false,
     playbackRate: 1,
     repeat: "off",
     shuffle: false,
@@ -71,6 +85,16 @@ export function createInitialPlayerState(): PlayerState {
     loading: false,
     waveBatchId: null,
     waveSessionId: null,
+    waveSettings: {
+      moodEnergy: null,
+      diversity: null,
+      language: null,
+    },
+    waveSeeds: [],
+    currentPlayId: null,
+    playStartedAt: null,
+    playbackSource: null,
+    playedSeconds: 0,
     isWave: false,
     stationId: null,
     stationName: null,

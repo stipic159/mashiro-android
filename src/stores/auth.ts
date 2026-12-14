@@ -1,6 +1,15 @@
 import { defineStore } from "pinia";
+import { Notify } from "quasar";
 import { api, getToken, setToken } from "@/api/client";
 import type { Profile } from "@/api/types";
+
+const PROFILE_KEY = "mashiro.lastProfile";
+
+function remember(profile: Profile) {
+  try {
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+  } catch { /* Playback is still available when storage is full. */ }
+}
 
 interface AuthState {
   token: string | null;
@@ -24,6 +33,13 @@ export const useAuthStore = defineStore("auth", {
   actions: {
     restore() {
       this.token = getToken();
+      if (this.token) {
+        try {
+          this.profile = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
+        } catch {
+          localStorage.removeItem(PROFILE_KEY);
+        }
+      }
     },
 
     async login(token: string): Promise<boolean> {
@@ -32,12 +48,14 @@ export const useAuthStore = defineStore("auth", {
       const clean = token.trim();
       try {
         this.profile = await api.login(clean);
-        setToken(clean);
+        await setToken(clean).catch(() => {
+          Notify.create({ message: "Не удалось сохранить вход. После перезапуска потребуется войти снова." });
+        });
+        remember(this.profile);
         this.token = clean;
         return true;
       } catch (e) {
         this.error = e instanceof Error ? e.message : "Ошибка авторизации";
-        this.logout();
         return false;
       } finally {
         this.loading = false;
@@ -48,19 +66,26 @@ export const useAuthStore = defineStore("auth", {
       const token = this.token ?? getToken();
       if (!token) return;
       try {
-        this.profile = await api.login(token);
+        const profile = await api.login(token);
+        if (getToken() !== token) return;
+        this.profile = profile;
+        remember(profile);
+        this.error = null;
         this.token = token;
       } catch (e) {
+        if (getToken() !== token) return;
         this.error = e instanceof Error ? e.message : "Ошибка";
-        this.logout();
+        if (this.error === "Невалидный токен Яндекс Музыки") this.logout();
       }
     },
 
-    logout() {
+    async logout() {
+      const clear = setToken(null);
       void api.logout().catch(() => undefined);
-      setToken(null);
+      localStorage.removeItem(PROFILE_KEY);
       this.token = null;
       this.profile = null;
+      await clear.catch(() => Notify.create({ message: "Не удалось удалить сохранённый вход. Очистите данные приложения перед передачей телефона." }));
     },
   },
 });

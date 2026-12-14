@@ -172,3 +172,29 @@
 .scroll-page-inner {
   padding: 28px 32px 46px;
 }
+
+@media (max-width: 768px) {
+  .scroll-page {
+    height: 100% !important;
+  }
+  .scroll-page-inner {
+    padding: 16px 16px calc(140px + env(safe-area-inset-bottom, 16px)) !important;
+  }
+}
+
+.phone-pages.q-page-container {
+  height: calc(100vh - 48px - env(safe-area-inset-top, 0px));
+  height: calc(100dvh - 48px - env(safe-area-inset-top, 0px));
+  padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
+  overflow: hidden;
+
+  &.with-player { padding-bottom: calc(124px + env(safe-area-inset-bottom, 0px)) !important; }
+  > :is(.q-page, .settings-page, .libsearch-page, .stats-page) {
+    height: 100% !important;
+    min-height: 0 !important;
+  }
+  .scroll-page-inner { padding: 18px 16px 32px !important; }
+  .settings-scroll { padding: 10px 16px 0; }
+  .settings-nav { padding-inline: 16px; }
+  .home-content { padding: 20px 16px 32px; }
+}

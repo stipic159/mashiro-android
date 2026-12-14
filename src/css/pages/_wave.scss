@@ -5,9 +5,12 @@
 }
 
 .wave-scroll {
+  width: 100%;
   height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
 }
 
 .wave-content {
@@ -396,7 +399,23 @@
   font-size: 13px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 768px) {
+  .wave-page {
+    height: auto !important;
+    min-height: 100% !important;
+    overflow: visible !important;
+  }
+
+  .wave-scroll {
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .wave-content {
+    padding-top: 18px !important;
+    padding-bottom: calc(140px + env(safe-area-inset-bottom, 16px)) !important;
+  }
+
   .wave-hero {
     align-items: flex-start;
     gap: 14px;

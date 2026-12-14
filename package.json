@@ -1,19 +1,21 @@
 {
   "name": "mashiro-android",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Mashiro - клиент Яндекс Музыки для Android",
   "type": "module",
   "scripts": {
     "dev": "quasar dev",
     "build": "quasar build",
     "type-check": "vue-tsc --noEmit",
+    "test:mobile": "node scripts/test-mobile.cjs",
     "android:init": "tauri android init",
     "android:dev": "tauri android dev",
     "android:build": "node scripts/build-android.mjs",
     "android:build:debug": "node scripts/build-android.mjs --debug",
     "android:build:release": "node scripts/build-android.mjs --release",
     "android:build:arm": "node scripts/build-android.mjs --release --target=arm",
+    "android:build:arm64": "node scripts/build-android.mjs --release --target=arm64",
     "android:build:x86_64": "node scripts/build-android.mjs --debug --target=x86_64",
     "android:build:universal": "node scripts/build-android.mjs --release --target=universal",
     "android:install:debug": "adb install -r src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk",
@@ -21,9 +23,11 @@
     "android:logcat": "adb logcat -s Mashiro:* MediaSession:* AndroidRuntime:*"
   },
   "dependencies": {
+    "@iconify-json/mingcute": "^1.2.10",
     "@iconify/vue": "^5.0.4",
     "@quasar/extras": "^1.16.13",
-    "@tauri-apps/api": "^2.1.1",
+    "@tauri-apps/api": "~2.11.0",
+    "hls.js": "^1.7.4",
     "pinia": "^2.2.6",
     "quasar": "^2.17.4",
     "vue": "^3.5.13",
@@ -33,6 +37,7 @@
     "@quasar/app-vite": "^2.0.6",
     "@tauri-apps/cli": "^2.1.0",
     "autoprefixer": "^10.4.20",
+    "playwright-core": "^1.66.0",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2",
     "vue-tsc": "^2.1.10"

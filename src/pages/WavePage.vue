@@ -2,7 +2,7 @@
   <q-page class="wave-page">
     <div class="wave-scroll">
       <div class="wave-content">
-        <header class="wave-hero">
+        <header class="wave-hero" :style="heroColors">
           <div class="wave-hero-art">
             <img
               v-if="coverUrl"
@@ -42,7 +42,7 @@
                   type="button"
                   class="wave-ic"
                   title="Нравится"
-                  @click="player.like()"
+                  @click="onLike"
                 >
                   <Icon name="mingcute:heart-line" :size="16" />
                 </button>
@@ -50,7 +50,7 @@
                   type="button"
                   class="wave-ic"
                   title="Не нравится"
-                  @click="player.dislike()"
+                  @click="onDislike"
                 >
                   <Icon name="mingcute:heart-crack-line" :size="16" />
                 </button>
@@ -58,7 +58,7 @@
                   type="button"
                   class="wave-ic"
                   title="Следующий"
-                  @click="player.next(false)"
+                  @click="onNext"
                 >
                   <Icon name="mingcute:fast-forward-fill" :size="16" />
                 </button>
@@ -181,6 +181,9 @@
         <p v-else-if="!hasCurrent" class="wave-empty">
           Запусти волну - подберём музыку под твоё настроение.
         </p>
+        <p v-else-if="!queueWindow.length" class="wave-empty">
+          Загрузка треков волны...
+        </p>
       </div>
     </div>
   </q-page>
@@ -202,6 +205,7 @@ import ArtistsLine from "@/components/ArtistsLine.vue";
 import TrackMenu from "@/components/TrackMenu.vue";
 import { readCache, swr } from "@/lib/cache";
 import { usePlayerStore } from "@/stores/player/index";
+import { haptic } from "@/composables/useHaptic";
 
 const DEFAULT_STATION = "user:onyourwave";
 
@@ -235,40 +239,73 @@ const applying = ref(false);
 
 type SettingKey = "moodEnergy" | "diversity" | "language";
 
+function withOption(
+  options: Array<{ value: string; name: string }> | undefined | null,
+  extra: { value: string; name: string },
+) {
+  const arr = Array.isArray(options) ? options : [];
+  if (arr.some((o) => o.value === extra.value)) return arr;
+  return [...arr, extra];
+}
+
 const settingsGroups = computed(() => {
   const data = info.value;
   if (!data) return [];
+  const moods = Array.isArray(data.moods) ? data.moods : [];
+  const diversities = Array.isArray(data.diversities) ? data.diversities : [];
+  const languages = withOption(data.languages, {
+    value: "without-words",
+    name: "Без слов",
+  });
+
   const groups: Array<{
     key: SettingKey;
     label: string;
     current: string | null;
-    options: Array<{ value: string; name: string }>;
+    options: Array<{
+      value: string;
+      name: string;
+      serialized_seed?: string;
+      unspecified?: boolean;
+    }>;
   }> = [
     {
       key: "moodEnergy",
       label: "Настроение",
-      current: data.mood_energy,
-      options: data.moods,
+      current: player.waveSettings?.moodEnergy ?? data.mood_energy ?? null,
+      options: moods,
     },
     {
       key: "diversity",
       label: "Разнообразие",
-      current: data.diversity,
-      options: data.diversities,
+      current: player.waveSettings?.diversity ?? data.diversity ?? null,
+      options: diversities,
     },
     {
       key: "language",
       label: "Язык",
-      current: data.language,
-      options: data.languages,
+      current: player.waveSettings?.language ?? data.language ?? null,
+      options: languages,
     },
   ];
-  return groups.filter((group) => group.options.length > 1);
+  return groups.filter((group) => Array.isArray(group.options) && group.options.length > 1);
 });
 
 async function loadInfo() {
   try {
-    info.value = await api.stationInfo(player.stationId ?? DEFAULT_STATION);
+    const data = await api.stationInfo(player.stationId ?? DEFAULT_STATION);
+    info.value = data;
+    if (data) {
+      if (data.mood_energy && !player.waveSettings.moodEnergy) {
+        player.waveSettings.moodEnergy = data.mood_energy;
+      }
+      if (data.diversity && !player.waveSettings.diversity) {
+        player.waveSettings.diversity = data.diversity;
+      }
+      if (data.language && !player.waveSettings.language) {
+        player.waveSettings.language = data.language;
+      }
+    }
   } catch {
     info.value = null;
   }
@@ -276,17 +313,58 @@ async function loadInfo() {
 
 async function applySetting(key: SettingKey, value: string) {
   if (applying.value) return;
+  haptic.tick();
   applying.value = true;
   try {
-    await api.setStationSettings({
-      station: player.stationId ?? DEFAULT_STATION,
-      [key]: value,
+    const station = player.stationId ?? DEFAULT_STATION;
+    const currentData = info.value;
+
+    const meVal =
+      key === "moodEnergy"
+        ? value
+        : (player.waveSettings.moodEnergy ?? currentData?.mood_energy ?? "all");
+    const divVal =
+      key === "diversity"
+        ? value
+        : (player.waveSettings.diversity ?? currentData?.diversity ?? "default");
+    const langVal =
+      key === "language"
+        ? value
+        : (player.waveSettings.language ?? currentData?.language ?? "any");
+
+    // Optimistically update
+    if (info.value) {
+      if (key === "moodEnergy") info.value.mood_energy = value;
+      else if (key === "diversity") info.value.diversity = value;
+      else if (key === "language") info.value.language = value;
+    }
+
+    const seeds: string[] = [station];
+    const findSeed = (groupKey: SettingKey, val: string) => {
+      const group = settingsGroups.value.find((g) => g.key === groupKey);
+      const opt = group?.options.find((o) => o.value === val);
+      if (opt?.unspecified) return null;
+      if (opt?.serialized_seed) return opt.serialized_seed;
+      if (groupKey === "moodEnergy" && val !== "all") return `settingMoodEnergy:${val}`;
+      if (groupKey === "diversity" && val !== "default") return `settingDiversity:${val}`;
+      if (groupKey === "language" && val !== "any") return `settingLanguage:${val}`;
+      return null;
+    };
+
+    const s1 = findSeed("moodEnergy", meVal);
+    if (s1) seeds.push(s1);
+    const s2 = findSeed("diversity", divVal);
+    if (s2) seeds.push(s2);
+    const s3 = findSeed("language", langVal);
+    if (s3) seeds.push(s3);
+
+    await player.updateWaveFilters({
+      station,
+      moodEnergy: meVal,
+      diversity: divVal,
+      language: langVal,
+      seeds,
     });
-    await loadInfo();
-    await player.startWave(
-      player.stationId ?? DEFAULT_STATION,
-      player.stationName || undefined,
-    );
   } catch {
     Notify.create({ message: "Не удалось обновить настройки волны" });
   } finally {
@@ -297,9 +375,30 @@ async function applySetting(key: SettingKey, value: string) {
 const stations = computed(() => {
   const wheel = items.value.filter((item) => item?.kind === "wave");
   const list = wheel.length ? wheel : FALLBACK_STATIONS;
-  return list.some((item) => stationIdOf(item) === DEFAULT_STATION)
+  const base = list.some((item) => stationIdOf(item) === DEFAULT_STATION)
     ? list
     : [FALLBACK_STATIONS[0] as WheelItem, ...list];
+
+  const currentSt = player.stationId;
+  if (
+    currentSt &&
+    currentSt !== DEFAULT_STATION &&
+    !base.some((item) => stationIdOf(item) === currentSt)
+  ) {
+    const contextualChip: WheelItem = {
+      id: currentSt,
+      kind: "wave",
+      name: player.stationName || "Контекстная волна",
+      description: null,
+      cover_url: null,
+      color: null,
+      station: currentSt,
+      artists: [],
+    };
+    return [contextualChip, ...base];
+  }
+
+  return base;
 });
 
 const hasCurrent = computed(() => Boolean(player.current));
@@ -307,7 +406,19 @@ const stationTitle = computed(() => player.stationName || "Моя волна");
 const errorText = computed(() => player.waveError || loadError.value);
 
 const currentTitle = computed(() => player.current?.title ?? "");
+import { artworkPalette } from "@/lib/artworkPalette";
+import { useUiStore } from "@/stores/ui";
+import { watch as watchArtwork } from "vue";
+const appearance = useUiStore();
 const coverUrl = computed(() => player.current?.cover_url ?? null);
+const heroColors = ref<Record<string,string>>({});
+watchArtwork(() => appearance.settings.waveArtwork && coverUrl.value, async (url, _, cleanup) => {
+  let stale = false;
+  cleanup(() => { stale = true; });
+  if (!url) { heroColors.value = {}; return; }
+  const [a,b,c] = await artworkPalette(url);
+  if (!stale) heroColors.value = { backgroundImage: "linear-gradient(120deg," + a + "55," + b + "33," + c + "11)" };
+}, { immediate: true });
 
 const heroSubtitle = computed(() =>
   hasCurrent.value
@@ -347,11 +458,28 @@ function isActiveStation(item: WheelItem): boolean {
 }
 
 function onPrimary() {
+  haptic.tap();
   if (!hasCurrent.value) void player.startWave();
   else player.toggle();
 }
 
+function onLike() {
+  haptic.like();
+  void player.like();
+}
+
+function onDislike() {
+  haptic.dislike();
+  void player.dislike();
+}
+
+function onNext() {
+  haptic.tap();
+  void player.next(false);
+}
+
 function playStation(item: WheelItem) {
+  haptic.tick();
   void player.startWave(stationIdOf(item), item.name);
 }
 
@@ -471,6 +599,7 @@ function scrollStations(direction: number) {
 function jumpTo(index: number) {
   const queue = player.queue ?? [];
   if (index < 0 || index >= queue.length) return;
+  haptic.tick();
   player.index = index;
   void player.loadCurrent();
 }
@@ -501,6 +630,13 @@ let chipsResize: ResizeObserver | null = null;
 watch(stations, () => {
   void nextTick(updateEdges);
 });
+
+watch(
+  () => player.stationId,
+  () => {
+    void loadInfo();
+  },
+);
 
 onMounted(() => {
   void loadInfo();

@@ -40,6 +40,60 @@ pub struct NativeFullscreenPayload {
     pub open: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeHapticPayload {
+    #[serde(rename = "type")]
+    pub r#type: String,
+}
+
+#[tauri::command]
+pub async fn share_link<R: Runtime>(app: AppHandle<R>, url: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<R>>() {
+        return plugin.0.run_mobile_plugin("shareLink", serde_json::json!({ "url": url }))
+            .map_err(|e| e.to_string());
+    }
+    let _ = (app, url);
+    Err("Системное меню недоступно".into())
+}
+
+#[tauri::command]
+pub async fn account_secret<R: Runtime>(
+    app: AppHandle<R>, name: String, value: Option<String>,
+) -> Result<serde_json::Value, String> {
+    if !matches!(name.as_str(), "music" | "genius" | "share") {
+        return Err("Неизвестный сервис".into());
+    }
+    #[cfg(target_os = "android")]
+    if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<R>>() {
+        return plugin.0.run_mobile_plugin("accountSecret", serde_json::json!({
+            "name": name, "value": value
+        })).map_err(|e| e.to_string());
+    }
+    let _ = (app, value);
+    Err("Хранилище Android недоступно".into())
+}
+
+#[tauri::command]
+pub async fn move_to_background<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<R>>() {
+        return plugin.0.run_mobile_plugin("moveToBackground", ()).map_err(|e| e.to_string());
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn battery_settings<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<R>>() {
+        return plugin.0.run_mobile_plugin("batterySettings", ()).map_err(|e| e.to_string());
+    }
+    let _ = app;
+    Err("Настройки доступны на Android".into())
+}
+
 #[tauri::command]
 pub async fn media_play<R: Runtime>(
     app: AppHandle<R>,
@@ -55,6 +109,27 @@ pub async fn media_play<R: Runtime>(
         }
     }
     let _ = (app, payload);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn media_clear_upcoming<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<R>>() {
+        return plugin.0.run_mobile_plugin("clearUpcoming", ()).map_err(|e| e.to_string());
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn media_spectrum<R: Runtime>(app: AppHandle<R>, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<R>>() {
+        return plugin.0.run_mobile_plugin("setSpectrum", serde_json::json!({ "enabled": enabled }))
+            .map_err(|e| e.to_string());
+    }
+    let _ = (app, enabled);
     Ok(())
 }
 
@@ -229,5 +304,23 @@ pub async fn media_open_system_equalizer<R: Runtime>(app: AppHandle<R>) -> Resul
         }
     }
     let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn media_haptic<R: Runtime>(
+    app: AppHandle<R>,
+    payload: NativeHapticPayload,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(plugin) = app.try_state::<crate::MediaPluginHandle<R>>() {
+            return plugin
+                .0
+                .run_mobile_plugin("haptic", payload)
+                .map_err(|e| e.to_string());
+        }
+    }
+    let _ = (app, payload);
     Ok(())
 }

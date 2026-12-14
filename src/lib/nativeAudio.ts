@@ -121,10 +121,9 @@ export async function initNativeAudio(callbacks: NativeAudioCallbacks): Promise<
     unlistens.push(() => window.removeEventListener("media-action", onDomAction));
 
     const onDomBack = () => {
+      // Centralized back navigation is handled by boot/native.ts
       callbacks.onBackPressed?.();
     };
-    window.addEventListener("android-back-pressed", onDomBack);
-    unlistens.push(() => window.removeEventListener("android-back-pressed", onDomBack));
 
     const onDomTransition = (e: Event) => {
       const detail = (e as CustomEvent<{ mediaId: string; reason: number }>).detail;

@@ -218,6 +218,70 @@ impl Yandex {
         self.change_relative(uid, kind, &diff.to_string()).await
     }
 
+    async fn commit_change(
+        &self,
+        uid: i64,
+        kind: i64,
+        revision: i64,
+        diff: &str,
+    ) -> Result<bool, String> {
+        let url = format!("{BASE}/users/{uid}/playlists/{kind}/change-relative");
+        let resp = self
+            .http
+            .post(url)
+            .header("Authorization", self.auth())
+            .form(&[
+                ("diff", diff.to_string()),
+                ("revision", revision.to_string()),
+            ])
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        // Never replay a positional mutation against a newer revision.
+        match resp.status().as_u16() {
+            200..=299 => Ok(true),
+            409 | 412 => Err("Плейлист изменился. Обнови его и повтори действие".into()),
+            status => Err(format!("Не удалось изменить плейлист: {status}")),
+        }
+    }
+
+    pub async fn playlist_insert_many(
+        &self,
+        uid: i64,
+        kind: i64,
+        at: i64,
+        tracks: &[(String, String)],
+        require_empty: bool,
+    ) -> Result<bool, String> {
+        if tracks.is_empty() {
+            return Err("Нет треков для добавления".into());
+        }
+        let entries: Vec<_> = tracks
+            .iter()
+            .map(|(id, album)| serde_json::json!({ "id": id, "albumId": album }))
+            .collect();
+        let diff = serde_json::json!([{
+            "op": "insert",
+            "at": at,
+            "tracks": entries,
+        }]);
+        if require_empty {
+            let snapshot = self
+                .get_result(&format!("/users/{uid}/playlists/{kind}"))
+                .await?;
+            if !snapshot["tracks"].as_array().is_some_and(Vec::is_empty) {
+                return Err("Плейлист уже содержит треки. Проверь его состав".into());
+            }
+            let revision = snapshot["revision"]
+                .as_i64()
+                .ok_or("Нет версии плейлиста")?;
+            return self
+                .commit_change(uid, kind, revision, &diff.to_string())
+                .await;
+        }
+        self.change_relative(uid, kind, &diff.to_string()).await
+    }
+
     pub async fn playlist_delete(
         &self,
         uid: i64,
@@ -334,18 +398,60 @@ impl Yandex {
         &self,
         uid: i64,
         kind: i64,
-        from: i64,
-        to: i64,
-        track_id: &str,
-        album_id: &str,
+        from: usize,
+        to: usize,
+        expected: &[String],
     ) -> Result<bool, String> {
+        let snapshot = self
+            .get_result(&format!("/users/{uid}/playlists/{kind}"))
+            .await?;
+        let revision = snapshot["revision"]
+            .as_i64()
+            .ok_or("Нет версии плейлиста")?;
+        let full: YPlaylistFull = serde_json::from_value(snapshot).map_err(|e| e.to_string())?;
+        let tracks: Vec<_> = full
+            .tracks
+            .iter()
+            .filter_map(|row| row.track.as_ref())
+            .map(map_track)
+            .collect();
+        if tracks.len() != full.tracks.len() || tracks.iter().map(|t| &t.id).ne(expected.iter()) {
+            return Err("Плейлист изменился. Обнови его перед переносом".into());
+        }
+        let track = tracks.get(from).ok_or("Нет исходного трека")?;
+        if to >= tracks.len() {
+            return Err("Нет позиции для переноса".into());
+        }
         if from == to {
             return Ok(true);
         }
-        self.playlist_delete(uid, kind, from, track_id, album_id)
-            .await?;
-        let target = if to > from { to } else { to };
-        self.playlist_insert(uid, kind, target, track_id, album_id)
+        let diff = move_diff(
+            from,
+            to,
+            &track.id,
+            track.album_id.as_deref().unwrap_or(&track.id),
+        );
+        self.commit_change(uid, kind, revision, &diff.to_string())
             .await
+    }
+}
+
+fn move_diff(from: usize, to: usize, id: &str, album: &str) -> serde_json::Value {
+    let tracks = serde_json::json!([{ "id": id, "albumId": album }]);
+    serde_json::json!([
+        { "op": "delete", "from": from, "to": from + 1, "tracks": tracks },
+        { "op": "insert", "at": to, "tracks": tracks }
+    ])
+}
+
+#[test]
+fn move_is_one_diff_in_both_directions() {
+    for (from, to) in [(0, 3), (3, 0)] {
+        let ops = move_diff(from, to, "17", "23");
+        assert_eq!(ops.as_array().unwrap().len(), 2);
+        assert_eq!(ops[0]["tracks"], ops[1]["tracks"]);
+        assert_eq!(ops[0]["from"], from);
+        assert_eq!(ops[0]["to"], from + 1);
+        assert_eq!(ops[1]["at"], to);
     }
 }

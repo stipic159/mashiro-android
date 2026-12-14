@@ -1,11 +1,13 @@
 <template>
   <header class="mobile-header">
     <div class="header-brand" @click="router.push('/')">
-      <span class="brand-text">Mashiro</span>
+      <span class="brand-text ellipsis">{{ ui.settings.headerTitle || "Mashiro" }}</span>
     </div>
 
     <div class="header-actions">
-      <!-- Search quick button if not on search page -->
+      <button class="header-btn" aria-label="На устройстве" @click="router.push('/local')">
+        <Icon name="mingcute:download-2-line" :size="20" />
+      </button>
       <button
         v-if="route.path !== '/search'"
         type="button"
@@ -38,6 +40,9 @@
             </div>
 
             <div class="menu-sep" />
+            <div class="menu-item" v-close-popup @click="router.push('/stats')">
+              <Icon name="mingcute:chart-bar-line" :size="17" /> Статистика
+            </div>
 
             <div
               class="menu-item"
@@ -75,6 +80,8 @@ import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 
+import { useUiStore } from "@/stores/ui";
+const ui = useUiStore();
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
@@ -137,6 +144,7 @@ async function doLogout() {
 }
 
 .header-brand {
+  min-width: 0;
   display: flex;
   align-items: center;
   cursor: pointer;

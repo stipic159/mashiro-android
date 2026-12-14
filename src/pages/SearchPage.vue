@@ -42,6 +42,26 @@
           </div>
         </div>
 
+        <template v-if="quick.length && !lines.length">
+          <div class="h2 q-mt-md">На телефоне и в коллекции</div>
+          <button v-for="(track,index) in quick" :key="track.id" class="quick-match" @click="player.playQueue(quick,index)">
+            <Icon :name="track.id.startsWith('local:') ? 'mingcute:download-2-line' : 'mingcute:play-fill'" />
+            <span class="col ellipsis">{{ track.artists.map(a=>a.name).join(', ') }} · {{ track.title }}</span>
+          </button>
+        </template>
+        <button v-if="validLine(text)" class="btn-solid q-mt-md" @click="searchLyrics">
+          <Icon name="mingcute:music-line" /> Найти по словам песни
+        </button>
+        <div v-if="lineMessage" class="q-mt-md">{{ lineMessage }}</div>
+        <div v-for="row in lines" :key="row.artist + row.title" class="q-mt-lg">
+          <div class="dim t-13">{{ row.source }} · {{ row.fragment }}</div>
+          <TrackRow v-if="row.track" :track="row.track" :index="0" @play="player.playQueue([row.track])" />
+          <div v-else class="q-mt-sm">
+            {{ row.artist }} — {{ row.title }}
+            <small>{{ row.status === 'loading' ? 'Ищу запись…' : 'Запись недоступна' }}</small>
+          </div>
+        </div>
+
         <div v-if="loading" class="q-mt-xl">
           <q-spinner size="24px" color="primary" />
         </div>
@@ -147,7 +167,12 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { matchTracks } from "@/lib/quickSearch";
+import { readCache } from "@/lib/cache";
+import { audioFolders, folderTracks, fromFile } from "@/lib/localMusic";
+import type { Track, Playlist } from "@/api/types";
+import { useUiStore } from "@/stores/ui";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import LazyTracks from "@/components/LazyTracks.vue";
 import TrackRow from "@/components/TrackRow.vue";
@@ -159,10 +184,59 @@ import { useGeniusStore } from "@/stores/genius";
 
 const route = useRoute();
 const router = useRouter();
+import { validLine, resolveLines, type LineResult } from "@/lib/lyricSearch";
+
 const player = usePlayerStore();
+const lines = ref<LineResult[]>([]);
+const lineMessage = ref("");
+let generation = 0;
+async function searchLyrics() {
+  const request = ++generation;
+  const current = () => generation === request;
+  closeSuggest();
+  result.value = null;
+  lines.value = [];
+  loading.value = true;
+  lineMessage.value = "";
+  try {
+    const hits = await api.searchLine(text.value.trim());
+    if (!current()) return;
+    lines.value = hits.map(hit => ({ ...hit, track: null, status: "loading" }));
+    if (!hits.length) lineMessage.value = "Совпадений в текстах нет";
+    loading.value = false;
+    await resolveLines(lines.value, api.search, current);
+  } catch {
+    if (current()) lineMessage.value = "Не удалось выполнить поиск по тексту";
+  } finally {
+    if (current()) loading.value = false;
+  }
+}
+function resetLines() {
+  generation++;
+  lines.value = [];
+  lineMessage.value = "";
+  loading.value = false;
+}
+onBeforeUnmount(resetLines);
 const genius = useGeniusStore();
 
 const text = ref("");
+const ui = useUiStore();
+const localTracks = ref<Track[]>([]);
+const cachedTracks = [
+  ...(readCache<Track[]>("liked.tracks") || []),
+  ...(readCache<Playlist[]>("home.playlists") || []).flatMap(pl => readCache<Track[]>("playlist." + pl.kind) || []),
+];
+const quick = computed(() => {
+  if (!text.value.trim()) return [];
+  return matchTracks([...localTracks.value, ...player.queue, ...cachedTracks], text.value, 8);
+});
+onMounted(async () => {
+  const files = await api.localLibrary(ui.settings.downloadDir).catch(() => []);
+  localTracks.value = files.map(fromFile);
+  const linked = await audioFolders().then(folderTracks).catch(() => []);
+  localTracks.value.push(...linked);
+});
 const result = ref<SearchResult | null>(null);
 const loading = ref(false);
 const avatars = ref<Record<string, string | null>>({});
@@ -186,7 +260,10 @@ async function loadAvatars(artists: Artist[]) {
 
 function playFrom(i: number) {
   const tracks = result.value?.tracks || [];
-  if (tracks.length) void player.playQueue(tracks, i);
+  if (tracks.length)
+    void player.playQueue(tracks, i, {
+      source: { type: "search" },
+    });
 }
 
 const suggestions = ref<string[]>([]);
@@ -223,9 +300,11 @@ function submit() {
 }
 
 watch(text, (value) => {
+  resetLines();
+  result.value = null;
   clearTimeout(suggestTimer);
   const q = value.trim();
-  if (q.length < 2) {
+  if (!navigator.onLine || q.length < 2) {
     suggestions.value = [];
     return;
   }
@@ -233,6 +312,7 @@ watch(text, (value) => {
     void api
       .searchSuggest(q)
       .then((list) => {
+        if (q !== text.value.trim()) return;
         suggestions.value = list.filter(
           (hint) => hint.toLowerCase() !== q.toLowerCase(),
         );
@@ -241,16 +321,24 @@ watch(text, (value) => {
         suggestions.value = [];
       });
   }, 220);
-});
+}, { flush: "sync" });
 
 async function run() {
+  resetLines();
+  const request = generation;
   const q = text.value.trim();
   if (!q) return;
+  if (!navigator.onLine) {
+    result.value = null;
+    lineMessage.value = quick.value.length ? "" : "Нет совпадений на телефоне. Для поиска в каталоге нужен интернет.";
+    return;
+  }
   loading.value = true;
   if (genius.ready) void genius.searchPeople(q);
-  result.value = await api
-    .search(q)
-    .catch(() => ({ tracks: [], artists: [], albums: [] }));
+  const found = await api.search(q).catch(() => null);
+  if (!found && generation === request) lineMessage.value = "Не удалось загрузить каталог. Повторите поиск позже.";
+  if (generation !== request) return;
+  result.value = found;
   loading.value = false;
   void loadAvatars(result.value?.artists ?? []);
 }
@@ -301,4 +389,9 @@ onBeforeUnmount(() => {
 .hide-scrollbar::-webkit-scrollbar {
   display: none;
 }
+</style>
+
+<style scoped>
+.quick-match { display:flex; align-items:center; gap:12px; padding:12px 0; background:none; border:0; color:inherit; width:100%; text-align:left; }
+.quick-match span { min-width:0; }
 </style>

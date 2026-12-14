@@ -1,6 +1,6 @@
 [package]
 name = "mashiro"
-version = "0.6.0"
+version = "0.7.0"
 description = "Mashiro - клиент Яндекс Музыки"
 authors = ["aeviww"]
 edition = "2021"
@@ -24,6 +24,7 @@ sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 hex = "0.4"
+getrandom = "0.2"
 tokio-tungstenite = { version = "0.21", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 mashiro-together-crypto = { path = "crates/together-crypto", version = "0.1.0" }

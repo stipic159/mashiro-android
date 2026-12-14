@@ -143,6 +143,31 @@ impl Yandex {
         track_id: &str,
         quality: &str,
     ) -> Result<StreamDto, String> {
+        if quality == "smart_preview" {
+            // Smart preview подписывается десктопным ключом, поэтому клиент
+            // обязательно должен быть десктопным (Android-клиент получает 403).
+            let codecs = "flac,aac,he-aac,mp3";
+            for client in MUSIC_CLIENTS {
+                match self
+                    .stream_file_info(track_id, "smart_preview", codecs, client)
+                    .await
+                {
+                    Ok(dto) => {
+                        Self::report(track_id, &dto);
+                        return Ok(dto);
+                    }
+                    Err(err) => println!(
+                        "[quality] track {track_id}: smart preview get-file-info ({client}) failed: {err}"
+                    ),
+                }
+            }
+            println!(
+                "[quality] track {track_id}: smart preview недоступен, играет обычный поток"
+            );
+            let dto = self.stream_legacy(track_id, "high", false).await?;
+            Self::report(track_id, &dto);
+            return Ok(dto);
+        }
         if quality == "lossless" {
             self.report_entitlements().await;
             let mut fallback: Option<StreamDto> = None;
@@ -240,6 +265,10 @@ impl Yandex {
         }
     }
 
+    pub async fn stream_mp3(&self, id: &str) -> Result<StreamDto, String> {
+        self.stream_legacy(id, "mp3", false).await
+    }
+
     async fn stream_legacy(
         &self,
         track_id: &str,
@@ -269,6 +298,8 @@ impl Yandex {
         };
 
         let best = match quality {
+            "mp3" => infos.iter().filter(|i| i.codec.eq_ignore_ascii_case("mp3"))
+                .max_by_key(|i| i.bitrate_in_kbps.unwrap_or(0)),
             "low" => infos
                 .iter()
                 .filter(|i| i.bitrate_in_kbps.unwrap_or(0) <= 128)
@@ -333,5 +364,52 @@ impl Yandex {
         }
         let bytes = res.bytes().await.map_err(|e| e.to_string())?;
         Ok(bytes.to_vec())
+    }
+
+    pub async fn play_audio(&self, payload: &PlayAudioDto) -> Result<bool, String> {
+        let mut form = std::collections::HashMap::new();
+        form.insert("track-id", payload.track_id.clone());
+        form.insert("from-cache", payload.from_cache.clone());
+        form.insert("from", payload.from.clone());
+        form.insert("play-id", payload.play_id.clone());
+        if let Some(uid) = payload.uid {
+            form.insert("uid", uid.to_string());
+        }
+        form.insert("timestamp", payload.timestamp.clone());
+        let client_now = payload
+            .client_now
+            .clone()
+            .unwrap_or_else(|| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                format_iso_timestamp(now.as_secs())
+            });
+        form.insert("client-now", client_now);
+        form.insert("track-length-seconds", payload.track_length_seconds.to_string());
+        form.insert("total-played-seconds", format!("{:.2}", payload.total_played_seconds));
+        form.insert("end-position-seconds", format!("{:.2}", payload.end_position_seconds));
+        if let Some(ref aid) = payload.album_id {
+            if !aid.trim().is_empty() {
+                form.insert("album-id", aid.clone());
+            }
+        }
+        if let Some(ref pid) = payload.playlist_id {
+            if !pid.trim().is_empty() {
+                form.insert("playlist-id", pid.clone());
+            }
+        }
+
+        let resp = self
+            .http
+            .post(format!("{BASE}/play-audio"))
+            .header("Authorization", self.auth())
+            .header("X-Yandex-Music-Client", MUSIC_CLIENT)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        Ok(resp.status().is_success())
     }
 }

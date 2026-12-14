@@ -3,6 +3,7 @@ mod artist;
 mod cache;
 mod http;
 mod lyrics;
+pub mod lines;
 mod parse;
 mod search;
 mod song;

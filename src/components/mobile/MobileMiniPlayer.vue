@@ -17,7 +17,7 @@
 
     <div class="mini-content">
       <!-- Cover art -->
-      <div class="mini-cover">
+      <div v-if="ui.settings.showPlayerArtwork" class="mini-cover">
         <img
           v-if="player.current.cover_url"
           :src="player.current.cover_url"
@@ -36,13 +36,17 @@
           <span v-if="isCensored" class="mini-censor-badge">без цензуры</span>
         </div>
         <div class="mini-artist ellipsis">
+          <span v-if="ui.settings.miniTime">{{ formatTime(player.progress) }} · </span>
           <ArtistsLine :artists="player.current.artists" :limit="2" />
         </div>
       </div>
 
       <!-- Action buttons -->
       <div class="mini-actions" @click.stop @touchstart.stop @touchmove.stop @touchend.stop>
-        <button
+        <button v-if="ui.settings.miniPrevious || player.current.id.startsWith('local:')" class="mini-btn" aria-label="Предыдущий" @click="player.prev()">
+          <Icon name="mingcute:skip-previous-fill" />
+        </button>
+        <button v-else
           type="button"
           class="mini-btn"
           :class="{ liked: library.liked(player.current.id) }"
@@ -87,6 +91,9 @@ import { isCensored as checkCensored } from "@/lib/censor";
 import AiTag from "@/components/AiTag.vue";
 import ArtistsLine from "@/components/ArtistsLine.vue";
 
+import { useUiStore } from "@/stores/ui";
+import { formatTime } from "@/lib/format";
+const ui = useUiStore();
 const player = usePlayerStore();
 const library = useLibraryStore();
 const { triggerHaptic } = useMobile();
@@ -122,7 +129,8 @@ function nextTrack() {
 
 function toggleLike() {
   if (!player.current) return;
-  triggerHaptic(15);
+  const isLiked = library.liked(player.current.id);
+  triggerHaptic(isLiked ? "tap" : "like");
   void library.toggleLike(player.current);
 }
 
@@ -191,12 +199,14 @@ function onMiniClick() {
   right: 8px;
   height: 56px;
   background: var(--bg-surface-elevated, rgba(26, 26, 30, 0.95));
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border-radius: 12px;
   border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   z-index: 1001;
+  transform: translateZ(0);
+  contain: paint layout;
   display: flex;
   flex-direction: column;
   overflow: hidden;

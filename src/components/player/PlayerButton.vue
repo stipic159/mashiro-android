@@ -1,5 +1,5 @@
 <template>
-  <div v-if="id === 'play'" class="play play-sm" @click="player.toggle()">
+  <div v-if="id === 'play'" class="play play-sm" @click="onTogglePlay">
     <Transition name="ic-pop" mode="out-in">
       <q-spinner v-if="player.loading" key="load" size="14px" color="dark" />
       <Icon
@@ -15,7 +15,7 @@
     v-else-if="id === 'shuffle'"
     class="icon-btn"
     :class="{ on: player.shuffle }"
-    @click="player.toggleShuffle()"
+    @click="onToggleShuffle"
   >
     <Icon name="mingcute:shuffle-line" :size="18" />
     <q-tooltip>Перемешать</q-tooltip>
@@ -25,13 +25,13 @@
     v-else-if="id === 'prev'"
     class="icon-btn"
     :class="{ off: !player.hasPrev }"
-    @click="player.prev()"
+    @click="onPrev"
   >
     <Icon name="mingcute:skip-previous-fill" :size="19" />
     <q-tooltip>Предыдущий</q-tooltip>
   </div>
 
-  <div v-else-if="id === 'next'" class="icon-btn" @click="player.next(false)">
+  <div v-else-if="id === 'next'" class="icon-btn" @click="onNext">
     <Icon name="mingcute:fast-forward-fill" :size="19" />
     <q-tooltip>Следующий</q-tooltip>
   </div>
@@ -40,7 +40,7 @@
     v-else-if="id === 'repeat'"
     class="icon-btn"
     :class="{ on: player.repeat !== 'off' }"
-    @click="player.cycleRepeat()"
+    @click="onCycleRepeat"
   >
     <Icon :name="player.repeat === 'one' ? 'mingcute:repeat-one-line' : 'mingcute:repeat-line'" :size="18" />
     <q-tooltip>{{ repeatLabel }}</q-tooltip>
@@ -50,7 +50,7 @@
     v-else-if="id === 'like'"
     class="icon-btn"
     :class="{ on: isLiked, off: !player.current }"
-    @click="player.current && player.like()"
+    @click="onToggleLike"
   >
     <Icon :name="isLiked ? 'mingcute:heart-fill' : 'mingcute:heart-line'" :size="18" />
     <q-tooltip>
@@ -195,6 +195,7 @@ import { usePanelsStore } from "@/stores/panels";
 import { usePlayerStore } from "@/stores/player/index";
 import { useSleepStore } from "@/stores/sleep";
 import type { PlayerButtonId } from "@/stores/ui/index";
+import { haptic } from "@/composables/useHaptic";
 
 defineProps<{ id: PlayerButtonId }>();
 
@@ -202,6 +203,41 @@ const player = usePlayerStore();
 const library = useLibraryStore();
 const panels = usePanelsStore();
 const sleep = useSleepStore();
+
+function onTogglePlay() {
+  haptic.tap();
+  player.toggle();
+}
+
+function onToggleShuffle() {
+  haptic.tap();
+  player.toggleShuffle();
+}
+
+function onPrev() {
+  haptic.tap();
+  player.prev();
+}
+
+function onNext() {
+  haptic.tap();
+  player.next(false);
+}
+
+function onCycleRepeat() {
+  haptic.tap();
+  player.cycleRepeat();
+}
+
+function onToggleLike() {
+  if (!player.current) return;
+  if (isLiked.value) {
+    haptic.tap();
+  } else {
+    haptic.like();
+  }
+  player.like();
+}
 
 const sleepPresets = [15, 30, 45, 60];
 const rates = [0.75, 1, 1.25, 1.5, 1.75, 2];

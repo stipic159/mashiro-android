@@ -437,15 +437,9 @@ export const useLibraryStore = defineStore("library", {
       }
     },
 
-    async moveInPlaylist(kind: number, track: Track, from: number, to: number) {
+    async moveInPlaylist(kind: number, expected: string[], from: number, to: number) {
       try {
-        await api.playlistMove(
-          kind,
-          track.id,
-          track.album_id || track.id,
-          from,
-          to,
-        );
+        await api.playlistMove(kind, expected, from, to);
         return true;
       } catch (e) {
         notifyError(e, "Не удалось переместить трек");

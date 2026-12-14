@@ -1,9 +1,10 @@
+import { lyricTime, readDelay, saveDelay, maxDelay } from "@/lib/lyricsTiming";
 import { watch } from "vue";
 import { defineStore } from "pinia";
 import { Notify } from "quasar";
 import { api } from "@/api/client";
 import type { Quality, RepeatMode, Track } from "@/api/types";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import {
   clearWarm,
   isCurrentToken,
@@ -21,7 +22,7 @@ import {
   updatePlaybackState,
   updatePositionState,
 } from "@/lib/mediaSession";
-import { releaseMemoryCache } from "@/lib/cache";
+import { readCache, releaseMemoryCache, writeCache } from "@/lib/cache";
 import { proxyStream } from "@/lib/stream";
 import {
   censorUrl,
@@ -98,6 +99,40 @@ let loadChain: Promise<void> = Promise.resolve();
 let navSeq = 0;
 let radioStarted = false;
 
+let previewAdvanceTimer: number | null = null;
+let previewAdvancing = false;
+
+interface PreviewSnapshot {
+  queue: Track[];
+  sourceQueue: Track[];
+  index: number;
+  progress: number;
+  isWave: boolean;
+  stationId: string | null;
+  stationName: string | null;
+  waveBatchId: string | null;
+  waveSessionId: string | null;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  waveSettings: {
+    moodEnergy: string | null;
+    diversity: string | null;
+    language: string | null;
+  };
+  waveSeeds: string[];
+  seenIds: string[];
+  wasPlaying: boolean;
+}
+
+let previewSnapshot: PreviewSnapshot | null = null;
+
+function clearPreviewTimers(): void {
+  if (previewAdvanceTimer !== null) {
+    window.clearTimeout(previewAdvanceTimer);
+    previewAdvanceTimer = null;
+  }
+}
+
 export const usePlayerStore = defineStore("player", {
   state: (): PlayerState => {
     const s = loadPlaybackSettings();
@@ -118,7 +153,7 @@ export const usePlayerStore = defineStore("player", {
       if (s.index < s.queue.length - 1 || s.repeat === "all") return true;
       if (!s.queue.length) return false;
       const ui = useUiStore().settings;
-      return ui.repeatPlaylistAlways || ui.autoWaveOnQueueEnd;
+      return ui.repeatPlaylistAlways || (!s.current?.id.startsWith("local:") && ui.autoWaveOnQueueEnd);
     },
     hasPrev: (s) => s.index > 0,
     waveActive: (s) => s.isWave && Boolean(s.current),
@@ -127,10 +162,12 @@ export const usePlayerStore = defineStore("player", {
       const codec = s.currentCodec.toUpperCase();
       return s.currentBitrate ? `${codec} ${s.currentBitrate} kbps` : codec;
     },
-    activeLine: (s) => {
+    lyricsDelay: (s) => s.current ? (s.lyricDelays[s.current.id] ?? readDelay(s.current.id)) : 0,
+    activeLine(): number {
+      const s = this;
       const lines = s.lyrics?.lines || [];
       if (!s.lyrics?.synced || !lines.length) return -1;
-      const ms = s.progress * 1000;
+      const ms = lyricTime(s.progress, s.lyricsDelay);
       let found = -1;
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -142,6 +179,16 @@ export const usePlayerStore = defineStore("player", {
   },
 
   actions: {
+    setLyricsDelay(value: number) {
+      const id = this.current?.id;
+      if (!id || !Number.isInteger(value) || Math.abs(value) > maxDelay) return;
+      this.lyricDelays[id] = value;
+      try {
+        saveDelay(id, value);
+      } catch {
+        Notify.create({ message: "Тайминг изменён только до перезапуска" });
+      }
+    },
     persist() {
       const payload: PlaybackSettings = {
         volume: this.volume,
@@ -157,6 +204,10 @@ export const usePlayerStore = defineStore("player", {
       const driver = getAudioDriver();
       void driver.init({
         onPlaybackState: (isPlaying, _state) => {
+          if (_state === "error") {
+            this.pendingResume = true;
+            Notify.create({ message: "Не удалось воспроизвести трек. Нажмите ▶, чтобы повторить." });
+          }
           this.isPlaying = isPlaying;
           updatePlaybackState(isPlaying, Boolean(this.current));
           updatePositionState(this.duration, this.progress, this.playbackRate);
@@ -179,6 +230,7 @@ export const usePlayerStore = defineStore("player", {
           const delta = this.progress - previous;
           if (delta > 0 && delta < 6 && this.isPlaying) {
             useStatsStore().tick(delta);
+            this.playedSeconds += delta;
           }
 
           const now = Date.now();
@@ -190,6 +242,11 @@ export const usePlayerStore = defineStore("player", {
         onEnded: () => {
           if (useSleepStore().onTrackEnded()) return;
           if (useTogetherStore().isGuest) return;
+          if (this.previewMode) {
+            clearPreviewTimers();
+            void this.advancePreview();
+            return;
+          }
           void this.next(true);
         },
         onMediaButtonAction: (action) => {
@@ -203,8 +260,10 @@ export const usePlayerStore = defineStore("player", {
           }
         },
         onTrackTransition: (mediaId, reason) => {
-          if (reason === 0) {
+          // Media3 MEDIA_ITEM_TRANSITION_REASON_AUTO (0 is repeat).
+          if (reason === 1) {
             this.handleGaplessTransition(mediaId);
+            useSleepStore().onTrackEnded();
           }
         },
       });
@@ -217,7 +276,10 @@ export const usePlayerStore = defineStore("player", {
         { immediate: true },
       );
 
-      if (useUiStore().settings.censorBypass) void ensureCensorList();
+      watch(() => [useSleepStore().untilTrackEnd, useUiStore().settings.gaplessEnabled], () => {
+        if (this.current) void this.prefetchNext();
+      });
+      if (navigator.onLine && useUiStore().settings.censorBypass) void ensureCensorList();
       void driver.setVolume(this.muted ? 0 : this.volume);
       void driver.setPlaybackRate(this.playbackRate);
 
@@ -280,6 +342,10 @@ export const usePlayerStore = defineStore("player", {
           () => sync(),
         );
       }
+    },
+
+    refreshMediaSession() {
+      this.setupMediaSession();
     },
 
     persistSession() {
@@ -354,20 +420,78 @@ export const usePlayerStore = defineStore("player", {
       this.seenIds = rememberSeenTracks(this.seenIds, tracks);
     },
 
-    async startWave(stationId?: string, stationName?: string) {
+    reportPlayAudioTelemetry(trackFinished = false) {
+      const track = this.current;
+      const playId = this.currentPlayId;
+      const startedAt = this.playStartedAt;
+      const played = this.playedSeconds;
+      const duration =
+        this.duration || (track?.duration_ms ? track.duration_ms / 1000 : 0);
+      const endPos = trackFinished ? duration : this.progress;
+
+      if (!track || track.id.startsWith("local:") || !navigator.onLine || !playId || !startedAt) return;
+      if (played < 15.0 && !trackFinished) return;
+
+      const fromSource = (() => {
+        if (this.isWave) {
+          if (this.stationId?.startsWith("artist:")) return "mashiro-android-artist-wave";
+          if (this.stationId?.startsWith("album:")) return "mashiro-android-album-wave";
+          if (this.stationId?.startsWith("playlist:")) return "mashiro-android-playlist-wave";
+          if (this.stationId?.startsWith("track:")) return "mashiro-android-track-wave";
+          return "mashiro-android-wave";
+        }
+        if (this.playbackSource?.type === "album") return "mashiro-android-album";
+        if (this.playbackSource?.type === "playlist") return "mashiro-android-playlist";
+        if (this.playbackSource?.type === "artist") return "mashiro-android-artist";
+        if (this.playbackSource?.type === "search") return "mashiro-android-search";
+        if (this.playbackSource?.type === "liked") return "mashiro-android-liked";
+        return "mashiro-android-app";
+      })();
+
+      const playlistId =
+        this.playbackSource?.type === "playlist" ? this.playbackSource.id : undefined;
+
+      void api
+        .playAudio({
+          track_id: track.id,
+          album_id: track.album_id ?? undefined,
+          playlist_id: playlistId,
+          from: fromSource,
+          from_cache: this.playingLocal,
+          play_id: playId,
+          timestamp: startedAt,
+          client_now: new Date().toISOString(),
+          track_length_seconds: Math.round(duration),
+          total_played_seconds: Math.round(played * 100) / 100,
+          end_position_seconds: Math.round(endPos * 100) / 100,
+        })
+        .catch((err) => {
+          log.warn("play_audio telemetry failed", err);
+        });
+
+      this.currentPlayId = null;
+    },
+
+    async startWave(
+      stationId?: string,
+      stationName?: string,
+      opts?: { seeds?: string[] },
+    ) {
       this.loading = true;
       this.waveError = null;
       const station = stationId ?? this.stationId ?? DEFAULT_STATION;
-      if (station !== this.stationId) this.seenIds = [];
+      if (station !== this.stationId) {
+        this.seenIds = [];
+        this.waveSeeds = [];
+      }
+      if (opts?.seeds?.length) {
+        this.waveSeeds = opts.seeds;
+      }
       try {
-        await api
-          .sendFeedback({ type: "radioStarted", station_id: station })
-          .catch(() => undefined);
-        radioStarted = true;
-
         const { tracks, batchId, sessionId } = await fetchInitialWaveTracks(
           station,
           this.seenIds,
+          this.waveSeeds.length ? this.waveSeeds : undefined,
         );
 
         this.stationId = station;
@@ -381,6 +505,19 @@ export const usePlayerStore = defineStore("player", {
         this.remember(tracks);
         this.index = 0;
         this.isWave = true;
+        this.playbackSource = { type: "wave", id: station };
+        radioStarted = true;
+
+        void api
+          .sendFeedback({
+            type: "radioStarted",
+            station_id: station,
+            session_id: sessionId,
+            batch_id: batchId,
+          })
+          .catch(() => undefined);
+
+        writeCache(`wave.last.${station}`, tracks.slice(0, 30));
         await this.loadCurrent();
       } catch (e) {
         const message =
@@ -392,19 +529,219 @@ export const usePlayerStore = defineStore("player", {
       }
     },
 
+    async updateWaveFilters(payload: {
+      station?: string;
+      moodEnergy?: string | null;
+      diversity?: string | null;
+      language?: string | null;
+      seeds?: string[];
+    }) {
+      const station = payload.station ?? this.stationId ?? DEFAULT_STATION;
+      if (payload.moodEnergy !== undefined) {
+        this.waveSettings.moodEnergy = payload.moodEnergy;
+      }
+      if (payload.diversity !== undefined) {
+        this.waveSettings.diversity = payload.diversity;
+      }
+      if (payload.language !== undefined) {
+        this.waveSettings.language = payload.language;
+      }
+
+      // 1. Save settings to server so user profile preferences update
+      try {
+        await api.setStationSettings({
+          station,
+          moodEnergy: this.waveSettings.moodEnergy ?? "all",
+          diversity: this.waveSettings.diversity ?? "default",
+          language: this.waveSettings.language ?? "any",
+        });
+      } catch (err) {
+        log.warn("setStationSettings failed", err);
+      }
+
+      // 2. Build explicit seeds
+      const seeds: string[] = [station];
+      if (payload.seeds?.length) {
+        for (const s of payload.seeds) {
+          if (!seeds.includes(s)) seeds.push(s);
+        }
+      } else {
+        const me = this.waveSettings.moodEnergy;
+        if (me && me !== "all") seeds.push(`settingMoodEnergy:${me}`);
+        const div = this.waveSettings.diversity;
+        if (div && div !== "default") seeds.push(`settingDiversity:${div}`);
+        const lang = this.waveSettings.language;
+        if (lang && lang !== "any") seeds.push(`settingLanguage:${lang}`);
+      }
+      this.waveSeeds = seeds;
+
+      // 3. If currently playing, perform seamless queue transition!
+      if (this.current && (this.isPlaying || this.queue.length > 0)) {
+        this.loading = true;
+        try {
+          const currentId = this.current.id;
+          const res = await api.wave({
+            station,
+            seeds,
+            queue: this.seenIds.slice(-25),
+            trackToStartFrom: currentId,
+          });
+
+          if (res.radio_session_id) this.waveSessionId = res.radio_session_id;
+          if (res.batch_id) this.waveBatchId = res.batch_id;
+
+          const playingId = this.current?.id;
+          const fresh = dedupeTracks(res.tracks).filter((t) => t.id !== playingId);
+
+          if (fresh.length > 0) {
+            const currentIndex = Math.max(0, this.index);
+            const historyPart = this.queue.slice(0, currentIndex + 1);
+            this.queue = [...historyPart, ...fresh];
+            this.sourceQueue = [...this.queue];
+            this.remember(fresh);
+            this.isWave = true;
+            this.stationId = station;
+            radioStarted = true;
+
+            void api
+              .sendFeedback({
+                type: "radioStarted",
+                station_id: station,
+                session_id: this.waveSessionId,
+                batch_id: this.waveBatchId,
+              })
+              .catch(() => undefined);
+
+            writeCache(`wave.last.${station}`, this.queue.slice(0, 30));
+          }
+        } catch (e) {
+          log.warn("updateWaveFilters seamless fetch failed", e);
+          Notify.create({ type: "negative", message: "Не удалось переключить волну" });
+        } finally {
+          this.loading = false;
+        }
+        return;
+      }
+
+      // If nothing was playing, start wave fresh with the new seeds
+      await this.startWave(station, undefined, { seeds });
+    },
+
     async playQueue(
       tracks: Track[],
       startIndex = 0,
-      opts?: { wave?: boolean; batchId?: string | null },
+      opts?: {
+        wave?: boolean;
+        batchId?: string | null;
+        preview?: boolean;
+        source?: { type: string; id?: string };
+      },
     ) {
+      const preview = opts?.preview ?? false;
+      if (preview && !this.previewMode && this.current) {
+        previewSnapshot = {
+          queue: [...this.queue],
+          sourceQueue: [...this.sourceQueue],
+          index: this.index,
+          progress: this.progress,
+          isWave: this.isWave,
+          stationId: this.stationId,
+          stationName: this.stationName,
+          waveBatchId: this.waveBatchId,
+          waveSessionId: this.waveSessionId,
+          shuffle: this.shuffle,
+          repeat: this.repeat,
+          waveSettings: { ...this.waveSettings },
+          waveSeeds: [...this.waveSeeds],
+          seenIds: [...this.seenIds],
+          wasPlaying: this.isPlaying,
+        };
+      } else if (!preview) {
+        previewSnapshot = null;
+        clearPreviewTimers();
+      }
+      this.previewMode = preview;
+      previewAdvancing = false;
+      this.reportPlayAudioTelemetry(false);
       this.sourceQueue = [...tracks];
       this.queue = [...tracks];
       this.shuffle = false;
       this.index = startIndex;
       this.isWave = opts?.wave ?? false;
       this.waveBatchId = opts?.batchId ?? null;
+      if (opts?.source) {
+        this.playbackSource = opts.source;
+      } else if (!this.isWave) {
+        this.playbackSource = { type: "custom" };
+      }
       radioStarted = false;
       await this.loadCurrent();
+    },
+
+    schedulePreview(limit: number) {
+      clearPreviewTimers();
+      const seconds = Math.max(0.5, limit);
+      previewAdvanceTimer = window.setTimeout(() => {
+        previewAdvanceTimer = null;
+        if (!this.previewMode) return;
+        this.progress = seconds;
+        void this.advancePreview();
+      }, seconds * 1000 + 40);
+    },
+
+    async advancePreview() {
+      if (!this.previewMode || previewAdvancing || this.loading) return;
+      previewAdvancing = true;
+      clearPreviewTimers();
+      try {
+        if (this.index < this.queue.length - 1) {
+          this.index += 1;
+          await this.loadCurrent();
+          return;
+        }
+        this.stopPreview();
+      } finally {
+        previewAdvancing = false;
+      }
+    },
+
+    stopPreview(opts?: { restore?: boolean }) {
+      if (!this.previewMode) return;
+      clearPreviewTimers();
+      const driver = getAudioDriver();
+      void driver.pause();
+      this.previewMode = false;
+      previewAdvancing = false;
+      this.isPlaying = false;
+      this.loading = false;
+      this.queue = [];
+      this.sourceQueue = [];
+      this.index = -1;
+      this.current = null;
+      this.progress = 0;
+      this.duration = 0;
+      this.lyrics = null;
+      const snapshot = previewSnapshot;
+      previewSnapshot = null;
+      if (opts?.restore !== false && snapshot && snapshot.queue.length) {
+        this.queue = snapshot.queue;
+        this.sourceQueue = snapshot.sourceQueue;
+        this.index = snapshot.index;
+        this.isWave = snapshot.isWave;
+        this.stationId = snapshot.stationId;
+        this.stationName = snapshot.stationName;
+        this.waveBatchId = snapshot.waveBatchId;
+        this.waveSessionId = snapshot.waveSessionId;
+        this.shuffle = snapshot.shuffle;
+        this.repeat = snapshot.repeat;
+        this.waveSettings = snapshot.waveSettings;
+        this.waveSeeds = snapshot.waveSeeds;
+        this.seenIds = snapshot.seenIds;
+        void this.loadCurrent({
+          startAt: snapshot.progress,
+          autoplay: snapshot.wasPlaying,
+        });
+      }
     },
 
     async loadCurrent(opts?: { startAt?: number; autoplay?: boolean }) {
@@ -437,17 +774,32 @@ export const usePlayerStore = defineStore("player", {
       const startAt = Math.max(0, opts?.startAt ?? 0);
       const autoplay = opts?.autoplay ?? true;
       this.pendingResume = false;
+      if (this.current && this.currentPlayId) {
+        this.reportPlayAudioTelemetry(false);
+      }
+      this.currentPlayId =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : String(Date.now());
+      this.playStartedAt = new Date().toISOString();
+      this.playedSeconds = 0;
       this.current = track;
       this.progress = startAt;
       lastProgress = startAt;
       updateMediaMetadata(track);
+      const preview = this.previewMode;
+      const previewDuration = preview
+        ? (track.preview_duration_ms && track.preview_duration_ms > 0
+            ? track.preview_duration_ms
+            : 15_000) / 1000
+        : (track.duration_ms ?? 0) / 1000;
+      this.duration = previewDuration;
       updatePositionState(
-        (track.duration_ms ?? 0) / 1000,
+        previewDuration,
         startAt,
         this.playbackRate,
       );
-      useStatsStore().begin(track);
-      this.duration = (track.duration_ms ?? 0) / 1000;
+      if (!preview) useStatsStore().begin(track);
       this.loading = true;
       this.lyrics = null;
       this.lyricsError = null;
@@ -464,7 +816,8 @@ export const usePlayerStore = defineStore("player", {
         this.censorReplaced = false;
         this.censorAvailable = false;
 
-        const custom = overrideUrl(track.id);
+        const localOnly = track.id.startsWith("local:") || !navigator.onLine;
+        const custom = preview || localOnly ? null : overrideUrl(track.id);
         if (custom) {
           source = custom;
           this.censorReplaced = true;
@@ -474,7 +827,7 @@ export const usePlayerStore = defineStore("player", {
           log.info("source from custom replacement", track.title);
         }
 
-        if (!source && ui.censorBypass) {
+        if (!source && !preview && !localOnly && ui.censorBypass) {
           await ensureCensorList();
           const replacement = censorUrl(track.id);
           this.censorAvailable = Boolean(replacement);
@@ -487,7 +840,7 @@ export const usePlayerStore = defineStore("player", {
           }
         }
 
-        const ready = source ? undefined : prefetched.get(track.id);
+        const ready = source || preview || localOnly ? undefined : prefetched.get(track.id);
         if (ready) {
           prefetched.delete(track.id);
           source = ready.url;
@@ -507,12 +860,12 @@ export const usePlayerStore = defineStore("player", {
           log.info("source from prefetch", track.title);
         }
 
-        if (!source && ui.preferLocalFiles) {
+        if (!source && !preview && (localOnly || ui.preferLocalFiles)) {
           const local = await api
             .findLocalTrack(track.id, ui.downloadDir || null)
             .catch(() => null);
           if (local) {
-            source = convertFileSrc(local);
+            source = isNativeAudio ? local : convertFileSrc(local);
             this.playingLocal = true;
             this.currentCodec = local.split(".").pop() ?? null;
             this.currentBitrate = null;
@@ -529,21 +882,34 @@ export const usePlayerStore = defineStore("player", {
         }
 
         if (!source) {
-          const stream = await log.time(`stream ${track.id}`, () =>
-            api.stream(track.id, this.quality),
-          );
+          if (localOnly) throw new Error("Трек недоступен на устройстве");
+          const requestedQuality = preview ? "smart_preview" : this.quality;
+          let stream;
+          try {
+            stream = await log.time(`stream ${track.id}`, () =>
+              api.stream(track.id, requestedQuality),
+            );
+          } catch (err) {
+            if (preview) {
+              stream = await log.time(`stream fallback ${track.id}`, () =>
+                api.stream(track.id, this.quality),
+              );
+            } else {
+              throw err;
+            }
+          }
           if (!isCurrentToken(token)) return;
           this.currentCodec = stream.codec;
           this.currentBitrate = stream.bitrate;
-          this.currentSource = "network";
+          this.currentSource = preview ? "smart_preview" : "network";
           rawStreamUrl = stream.url;
           source = proxyStream(stream.url);
           logQuality({
             title: track.title,
             codec: stream.codec,
             bitrate: stream.bitrate,
-            source: "network",
-            requested: this.quality,
+            source: this.currentSource,
+            requested: requestedQuality,
           });
         }
 
@@ -553,19 +919,27 @@ export const usePlayerStore = defineStore("player", {
         await driver.play({
           track,
           streamUrl: isNativeAudio ? (rawStreamUrl || source) : source,
-          fallbackUrl: source,
+          fallbackUrl: source.startsWith("/") ? convertFileSrc(source) : source,
           startPositionSeconds: startAt,
         });
-        void driver.setRepeat(this.repeat);
+        void driver.setRepeat(preview ? "off" : this.repeat);
         this.isPlaying = autoplay;
 
-        this.persistSession();
-        void this.prefetchNext();
+        if (preview) {
+          this.schedulePreview(previewDuration);
+        } else {
+          this.persistSession();
+          void this.prefetchNext();
+        }
         if (this.isWave) {
+          const trackId = track.album_id
+            ? `${track.id}:${track.album_id}`
+            : track.id;
           void api.sendFeedback({
             type: "trackStarted",
-            track_id: track.id,
+            track_id: trackId,
             batch_id: this.waveBatchId,
+            session_id: this.waveSessionId,
             station_id: this.stationId ?? undefined,
           });
         }
@@ -617,10 +991,33 @@ export const usePlayerStore = defineStore("player", {
       this.queue = res.queue;
       this.index = res.newIndex;
       this.sourceQueue = dedupeTracks(this.sourceQueue);
+      this.persistSession();
+      void this.prefetchNext();
     },
 
     handleGaplessTransition(mediaId: string) {
       log.info("[Gapless] Automatic track transition to:", mediaId);
+      const entry = prefetched.get(mediaId);
+      this.playingLocal = entry?.local ?? mediaId.startsWith("local:");
+      this.currentSource = entry?.source ?? null;
+      this.currentCodec = entry?.codec ?? null;
+      this.currentBitrate = entry?.bitrate ?? null;
+      prefetched.delete(mediaId);
+      const prevTrack = this.current;
+      this.reportPlayAudioTelemetry(true);
+      if (this.isWave && prevTrack) {
+        const prevTrackId = prevTrack.album_id
+          ? `${prevTrack.id}:${prevTrack.album_id}`
+          : prevTrack.id;
+        void api.sendFeedback({
+          type: "trackFinished",
+          track_id: prevTrackId,
+          session_id: this.waveSessionId,
+          batch_id: this.waveBatchId,
+          station_id: this.stationId ?? undefined,
+          total_played_seconds: this.duration || this.progress,
+        });
+      }
       const nextIdx = this.queue.findIndex(
         (t, idx) => idx > this.index && t.id === mediaId,
       );
@@ -630,14 +1027,24 @@ export const usePlayerStore = defineStore("player", {
         this.index += 1;
       }
       this.current = this.queue[this.index] ?? null;
+      this.currentPlayId =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : String(Date.now());
+      this.playStartedAt = new Date().toISOString();
+      this.playedSeconds = 0;
       this.progress = 0;
       this.isPlaying = true;
       this.persistSession();
 
       if (this.isWave && this.current) {
+        const curTrackId = this.current.album_id
+          ? `${this.current.id}:${this.current.album_id}`
+          : this.current.id;
         void api.sendFeedback({
           type: "trackStarted",
-          track_id: this.current.id,
+          track_id: curTrackId,
+          session_id: this.waveSessionId,
           batch_id: this.waveBatchId,
           station_id: this.stationId ?? undefined,
         });
@@ -649,6 +1056,9 @@ export const usePlayerStore = defineStore("player", {
     },
 
     async prefetchNext() {
+      if (isNativeAudio && (useSleepStore().untilTrackEnd || !this.queue[this.index + 1])) {
+        void invoke("media_clear_upcoming").catch(() => undefined);
+      }
       const ui = useUiStore().settings;
       if (
         this.isWave &&
@@ -659,10 +1069,18 @@ export const usePlayerStore = defineStore("player", {
       }
       const targets = [this.queue[this.index + 1], this.queue[this.index + 2]]
         .filter((track): track is Track => Boolean(track))
-        .filter((track) => !prefetched.has(track.id));
+        .filter((track) => {
+          const entry = prefetched.get(track.id);
+          if (!navigator.onLine && !entry?.local) {
+            prefetched.delete(track.id);
+            return true;
+          }
+          return !entry;
+        });
       await Promise.all(
         targets.map(async (next) => {
-          if (ui.censorBypass && !prefersOriginal(next.id)) {
+          const localOnly = next.id.startsWith("local:") || !navigator.onLine;
+          if (!localOnly && ui.censorBypass && !prefersOriginal(next.id)) {
             const censored = censorUrl(next.id);
             if (censored) {
               rememberPrefetch(next.id, {
@@ -678,13 +1096,13 @@ export const usePlayerStore = defineStore("player", {
             }
           }
           try {
-            if (ui.preferLocalFiles) {
+            if (localOnly || ui.preferLocalFiles) {
               const local = await api
                 .findLocalTrack(next.id, ui.downloadDir || null)
                 .catch(() => null);
               if (local) {
                 rememberPrefetch(next.id, {
-                  url: convertFileSrc(local),
+                  url: isNativeAudio ? local : convertFileSrc(local),
                   codec: local.split(".").pop() ?? null,
                   bitrate: null,
                   local: true,
@@ -695,6 +1113,7 @@ export const usePlayerStore = defineStore("player", {
                 return;
               }
             }
+            if (localOnly) return;
             const stream = await api.stream(next.id, this.quality);
             rememberPrefetch(next.id, {
               url: proxyStream(stream.url),
@@ -713,7 +1132,7 @@ export const usePlayerStore = defineStore("player", {
         }),
       );
 
-      if (ui.gaplessEnabled) {
+      if (!useSleepStore().untilTrackEnd && (ui.gaplessEnabled || this.current?.id.startsWith("local:"))) {
         const upcoming = this.queue[this.index + 1];
         const entry = upcoming ? prefetched.get(upcoming.id) : undefined;
         if (entry && upcoming) {
@@ -726,9 +1145,11 @@ export const usePlayerStore = defineStore("player", {
           });
           if (!entry.local) warmNext(entry.url);
         } else {
+          if (isNativeAudio) void invoke("media_clear_upcoming").catch(() => undefined);
           clearWarm();
         }
       } else {
+        if (isNativeAudio) void invoke("media_clear_upcoming").catch(() => undefined);
         clearWarm();
       }
     },
@@ -782,7 +1203,8 @@ export const usePlayerStore = defineStore("player", {
       try {
         const source = lyrics.lines.map((l) => l.text ?? "");
         const res = await fetchLyricsTranslation(track.id, source, target);
-        if (this.current?.id !== track.id || this.lyrics !== lyrics) return;
+        if (this.current?.id !== track.id || this.lyrics !== lyrics ||
+            !ui.lyricsTranslate || ui.lyricsTranslateTarget.toLowerCase() !== target) return;
         this.lyricsTranslation = res.translation;
         this.lyricsTranslateKey = res.key;
       } finally {
@@ -904,6 +1326,7 @@ export const usePlayerStore = defineStore("player", {
         this.queue = res.queue;
         this.index = res.newIndex;
         this.shuffle = false;
+        void this.prefetchNext();
         return;
       }
 
@@ -911,6 +1334,7 @@ export const usePlayerStore = defineStore("player", {
       this.queue = res.queue;
       this.index = res.newIndex;
       this.shuffle = true;
+      void this.prefetchNext();
     },
 
     toggle() {
@@ -943,7 +1367,7 @@ export const usePlayerStore = defineStore("player", {
       void driver.resume();
     },
 
-    async next(auto = false) {
+    async next(auto = false, skipWaveFeedback = false) {
       if (useTogetherStore().isGuest) return;
       if (auto && this.repeat === "one") {
         const driver = getAudioDriver();
@@ -952,14 +1376,25 @@ export const usePlayerStore = defineStore("player", {
         return;
       }
 
-      if (this.isWave && this.current) {
+      if (auto) {
+        this.reportPlayAudioTelemetry(true);
+      }
+
+      if (this.isWave && this.current && !skipWaveFeedback) {
+        const track = this.current;
+        const trackId = track.album_id
+          ? `${track.id}:${track.album_id}`
+          : track.id;
         await api
           .sendFeedback({
             type: auto ? "trackFinished" : "skip",
-            track_id: this.current.id,
+            track_id: trackId,
             batch_id: this.waveBatchId,
+            session_id: this.waveSessionId,
             station_id: this.stationId ?? undefined,
-            total_played_seconds: this.progress,
+            total_played_seconds: auto
+              ? this.duration || this.progress
+              : this.progress,
           })
           .catch(() => undefined);
       }
@@ -985,7 +1420,7 @@ export const usePlayerStore = defineStore("player", {
         return;
       }
 
-      if (ui.autoWaveOnQueueEnd && (await this.continueWithWave())) return;
+      if (navigator.onLine && !this.current?.id.startsWith("local:") && ui.autoWaveOnQueueEnd && (await this.continueWithWave())) return;
 
       this.isPlaying = false;
       const driver = getAudioDriver();
@@ -998,7 +1433,12 @@ export const usePlayerStore = defineStore("player", {
       this.stationId = station;
       radioStarted = true;
       await api
-        .sendFeedback({ type: "radioStarted", station_id: station })
+        .sendFeedback({
+          type: "radioStarted",
+          station_id: station,
+          session_id: this.waveSessionId,
+          batch_id: this.waveBatchId,
+        })
         .catch(() => undefined);
     },
 
@@ -1026,6 +1466,7 @@ export const usePlayerStore = defineStore("player", {
         this.waveSessionId,
         this.queue,
         this.current?.id,
+        this.waveSeeds.length ? this.waveSeeds : undefined,
       );
       if (res.sessionId) this.waveSessionId = res.sessionId;
       if (res.batchId) this.waveBatchId = res.batchId;
@@ -1093,6 +1534,7 @@ export const usePlayerStore = defineStore("player", {
           this.waveSessionId,
           this.queue,
           this.seenIds,
+          this.waveSeeds.length ? this.waveSeeds : undefined,
         );
         if (res.sessionId) this.waveSessionId = res.sessionId;
         if (res.batchId) this.waveBatchId = res.batchId;
@@ -1156,6 +1598,12 @@ export const usePlayerStore = defineStore("player", {
       this.persist();
     },
 
+    moveNext(index: number) {
+      if (index <= this.index + 1 || index >= this.queue.length) return;
+      const [track] = this.queue.splice(index, 1);
+      this.playNext(track);
+    },
+
     playNext(track: Track) {
       if (!this.queue.length) {
         void this.playQueue([track], 0);
@@ -1163,6 +1611,8 @@ export const usePlayerStore = defineStore("player", {
       }
       this.queue.splice(this.index + 1, 0, track);
       this.sourceQueue = [...this.queue];
+      this.persistSession();
+      void this.prefetchNext();
       Notify.create({ message: "Играет следующим" });
     },
 
@@ -1173,6 +1623,8 @@ export const usePlayerStore = defineStore("player", {
       }
       this.queue.push(track);
       this.sourceQueue = [...this.queue];
+      this.persistSession();
+      void this.prefetchNext();
       Notify.create({ message: "Добавил в конец очереди" });
     },
 
@@ -1192,12 +1644,13 @@ export const usePlayerStore = defineStore("player", {
         this.clearQueue();
         return;
       }
-      if (res.shouldReload) {
-        void this.loadCurrent();
-      }
+      this.persistSession();
+      if (res.shouldReload) void this.loadCurrent();
+      else void this.prefetchNext();
     },
 
     clearQueue() {
+      this.reportPlayAudioTelemetry(false);
       this.queue = [];
       this.sourceQueue = [];
       this.index = -1;
@@ -1208,12 +1661,47 @@ export const usePlayerStore = defineStore("player", {
     },
 
     async waveByTrack(track: Track) {
-      await this.startWave(`track:${track.id}`, `Волна по «${track.title}»`);
+      await this.startWave(`track:${track.id}`, `Волна: «${track.title}»`);
+      Notify.create({ message: `Запущена волна по треку «${track.title}»` });
+    },
+
+    async waveByArtist(artist: { id: string; name: string }) {
+      await this.startWave(`artist:${artist.id}`, `Волна: ${artist.name}`);
+      Notify.create({ message: `Запущена волна по артисту «${artist.name}»` });
+    },
+
+    async waveByAlbum(album: { id: string; title: string }) {
+      await this.startWave(`album:${album.id}`, `Волна: «${album.title}»`);
+      Notify.create({ message: `Запущена волна по альбому «${album.title}»` });
+    },
+
+    async waveByPlaylist(playlist: { kind: number; title: string; owner_uid?: number | null }) {
+      const uid = playlist.owner_uid ?? 0;
+      const seed = uid > 0 ? `playlist:${uid}:${playlist.kind}` : `playlist:${playlist.kind}`;
+      await this.startWave(seed, `Волна: «${playlist.title}»`);
+      Notify.create({ message: `Запущена волна по плейлисту «${playlist.title}»` });
     },
 
     async like() {
       if (!this.current) return;
-      await useLibraryStore().toggleLike(this.current);
+      const track = this.current;
+      if (track.id.startsWith("local:")) return;
+      const wasLiked = useLibraryStore().liked(track.id);
+      await useLibraryStore().toggleLike(track);
+      if (this.isWave) {
+        const trackId = track.album_id
+          ? `${track.id}:${track.album_id}`
+          : track.id;
+        void api
+          .sendFeedback({
+            type: wasLiked ? "unlike" : "like",
+            track_id: trackId,
+            session_id: this.waveSessionId,
+            batch_id: this.waveBatchId,
+            station_id: this.stationId ?? undefined,
+          })
+          .catch(() => undefined);
+      }
     },
 
     async dislike() {
@@ -1221,15 +1709,21 @@ export const usePlayerStore = defineStore("player", {
       const track = this.current;
       await useLibraryStore().dislike(track);
       if (this.isWave) {
+        const trackId = track.album_id
+          ? `${track.id}:${track.album_id}`
+          : track.id;
         await api
           .sendFeedback({
             type: "dislike",
-            track_id: track.id,
+            track_id: trackId,
+            session_id: this.waveSessionId,
+            batch_id: this.waveBatchId,
             station_id: this.stationId ?? undefined,
+            total_played_seconds: this.progress,
           })
           .catch(() => undefined);
       }
-      await this.next(false);
+      await this.next(false, true);
     },
   },
 });

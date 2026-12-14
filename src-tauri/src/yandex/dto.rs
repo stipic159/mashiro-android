@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Clone)]
 pub struct ArtistDto {
@@ -17,6 +17,8 @@ pub struct TrackDto {
     pub cover_url: Option<String>,
     pub cover_url_large: Option<String>,
     pub duration_ms: Option<i64>,
+    pub preview_duration_ms: Option<i64>,
+    pub smart_preview: bool,
     pub available: bool,
 }
 
@@ -109,6 +111,7 @@ pub struct WheelItemDto {
 pub struct AlbumBriefDto {
     pub id: String,
     pub title: String,
+    pub artist: String,
     pub cover_url: Option<String>,
     pub year: Option<i64>,
 }
@@ -165,10 +168,14 @@ pub struct WaveResponse {
     pub tracks: Vec<TrackDto>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct StationOptionDto {
     pub value: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serialized_seed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unspecified: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -181,4 +188,153 @@ pub struct StationInfoDto {
     pub languages: Vec<StationOptionDto>,
     pub moods: Vec<StationOptionDto>,
     pub diversities: Vec<StationOptionDto>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct PlayAudioDto {
+    #[serde(rename = "track-id")]
+    pub track_id: String,
+    #[serde(rename = "album-id", skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
+    #[serde(rename = "playlist-id", skip_serializing_if = "Option::is_none")]
+    pub playlist_id: Option<String>,
+    #[serde(default = "default_from")]
+    pub from: String,
+    #[serde(rename = "from-cache", default = "default_from_cache")]
+    pub from_cache: String,
+    #[serde(rename = "play-id")]
+    pub play_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<i64>,
+    pub timestamp: String,
+    #[serde(rename = "client-now", skip_serializing_if = "Option::is_none")]
+    pub client_now: Option<String>,
+    #[serde(rename = "track-length-seconds", default)]
+    pub track_length_seconds: u64,
+    #[serde(rename = "total-played-seconds", default)]
+    pub total_played_seconds: f64,
+    #[serde(rename = "end-position-seconds", default)]
+    pub end_position_seconds: f64,
+}
+
+fn default_from() -> String {
+    "mashiro-android".to_string()
+}
+
+fn default_from_cache() -> String {
+    "false".to_string()
+}
+
+#[derive(Serialize)]
+pub struct TrailerDto {
+    pub title: String,
+    pub tracks: Vec<TrackDto>,
+}
+
+#[derive(Serialize)]
+pub struct NeuroItemDto {
+    pub id: String,
+    pub title: String,
+    pub cover_url: Option<String>,
+    pub color: Option<String>,
+    pub text_color: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct NeuroStreamDto {
+    pub title: String,
+    pub subtitle: String,
+    pub cover_url: Option<String>,
+    pub color: Option<String>,
+    pub stream_url: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ConcertLocationDto {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ConcertMinPriceDto {
+    pub value: Option<i64>,
+    pub currency: Option<String>,
+    pub currency_symbol: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct MetroStationDto {
+    pub title: String,
+    pub line_color: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ConcertBriefDto {
+    pub id: String,
+    pub title: String,
+    pub city: Option<String>,
+    pub place: Option<String>,
+    pub address: Option<String>,
+    pub datetime: Option<String>,
+    pub content_rating: Option<String>,
+    pub image_url: Option<String>,
+    pub afisha_url: Option<String>,
+    pub data_session_id: Option<String>,
+    pub min_price: Option<ConcertMinPriceDto>,
+    pub event_type: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ConcertPlaceDto {
+    pub place: Option<String>,
+    pub city: Option<String>,
+    pub address: Option<String>,
+    pub metro_stations: Vec<MetroStationDto>,
+    pub map_image_url: Option<String>,
+    pub map_url: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ConcertPageDto {
+    pub id: String,
+    pub title: String,
+    pub artist_id: Option<String>,
+    pub artist_name: Option<String>,
+    pub artist_cover_url: Option<String>,
+    pub city: Option<String>,
+    pub place: Option<String>,
+    pub address: Option<String>,
+    pub datetime: Option<String>,
+    pub content_rating: Option<String>,
+    pub image_url: Option<String>,
+    pub afisha_url: Option<String>,
+    pub data_session_id: Option<String>,
+    pub color: Option<String>,
+    pub covers: Vec<String>,
+    pub description: Option<String>,
+    pub description_source: Option<String>,
+    pub min_price: Option<ConcertMinPriceDto>,
+    pub venue: Option<ConcertPlaceDto>,
+    pub artist_tracks: Vec<TrackDto>,
+    pub artist_concerts: Vec<ConcertBriefDto>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ClipDto {
+    pub id: String,
+    pub title: String,
+    pub cover_url: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub video_url: Option<String>,
+    pub hls_url: Option<String>,
+    pub embed_url: Option<String>,
+    pub track_id: Option<String>,
+    pub artists: Vec<ArtistDto>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ClipStreamDto {
+    pub hls_url: Option<String>,
+    pub video_url: Option<String>,
+    pub duration_ms: Option<i64>,
 }

@@ -1,7 +1,11 @@
 use tauri::State;
 
 use crate::state::AppState;
-use crate::yandex::{AlbumPageDto, ArtistPageDto, SearchDto, TrackDto, TrackInfoDto, Yandex};
+use crate::yandex::{
+    AlbumBriefDto, AlbumPageDto, ArtistPageDto, ClipDto, ClipStreamDto, ConcertBriefDto,
+    ConcertLocationDto, ConcertPageDto, NeuroItemDto, NeuroStreamDto, SearchDto, TrackDto,
+    TrackInfoDto, TrailerDto, Yandex,
+};
 
 #[tauri::command]
 pub async fn get_artist(id: String, state: State<'_, AppState>) -> Result<ArtistPageDto, String> {
@@ -22,6 +26,50 @@ pub async fn get_artist_tracks(
 pub async fn get_album(id: String, state: State<'_, AppState>) -> Result<AlbumPageDto, String> {
     let session = state.session()?;
     Yandex::new(&session.token).album(&id).await
+}
+
+#[tauri::command]
+pub async fn get_trailer(
+    kind: String,
+    id: String,
+    uid: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<TrailerDto, String> {
+    let session = state.session()?;
+    let client = Yandex::new(&session.token);
+    match kind.as_str() {
+        "track" => client.track_trailer(&id).await,
+        "album" => client.album_trailer(&id).await,
+        "artist" => client.artist_trailer(&id).await,
+        "playlist" => {
+            let owner = uid.unwrap_or(session.uid);
+            client.playlist_trailer(owner, &id).await
+        }
+        other => Err(format!("Неизвестный тип трейлера: {other}")),
+    }
+}
+
+#[tauri::command]
+pub async fn get_new_releases(
+    state: State<'_, AppState>,
+) -> Result<Vec<AlbumBriefDto>, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).new_releases().await
+}
+
+#[tauri::command]
+pub async fn get_neuro_items(state: State<'_, AppState>) -> Result<Vec<NeuroItemDto>, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).neuro_items().await
+}
+
+#[tauri::command]
+pub async fn get_neuro_stream(
+    station: String,
+    state: State<'_, AppState>,
+) -> Result<NeuroStreamDto, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).neuro_stream(&station).await
 }
 
 #[tauri::command]
@@ -61,4 +109,80 @@ pub async fn get_similar_tracks(
 ) -> Result<Vec<TrackDto>, String> {
     let session = state.session()?;
     Yandex::new(&session.token).similar_tracks(&id).await
+}
+
+#[tauri::command]
+pub async fn get_music_history(
+    count: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).music_history(count.unwrap_or(50)).await
+}
+
+#[tauri::command]
+pub async fn get_artist_concerts(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ConcertBriefDto>, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).artist_concerts(&id).await
+}
+
+#[tauri::command]
+pub async fn get_concert(
+    id: String,
+    artist_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ConcertPageDto, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token)
+        .concert(&id, artist_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn get_concerts_feed(
+    locations: Option<Vec<i64>>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ConcertBriefDto>, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token)
+        .concerts_feed(session.uid, locations)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_concert_locations(
+    state: State<'_, AppState>,
+) -> Result<Vec<ConcertLocationDto>, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).concert_locations().await
+}
+
+#[tauri::command]
+pub async fn get_artist_clips(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ClipDto>, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).artist_clips(&id).await
+}
+
+#[tauri::command]
+pub async fn get_clip(id: String, state: State<'_, AppState>) -> Result<ClipDto, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).clip(&id).await
+}
+
+#[tauri::command]
+pub async fn get_clip_stream(
+    id: String,
+    embed_url: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ClipStreamDto, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token)
+        .resolve_clip_stream(&id, embed_url.as_deref())
+        .await
 }

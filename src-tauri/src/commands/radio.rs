@@ -9,6 +9,8 @@ use crate::yandex::{StationDto, StationInfoDto, WaveResponse, WheelItemDto, Yand
 pub struct FeedbackPayload {
     #[serde(default = "default_station")]
     station_id: String,
+    #[serde(default)]
+    session_id: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -17,6 +19,8 @@ pub struct FeedbackPayload {
     batch_id: Option<String>,
     #[serde(default)]
     total_played_seconds: Option<f64>,
+    #[serde(default)]
+    timestamp: Option<String>,
 }
 
 fn default_station() -> String {
@@ -28,12 +32,20 @@ pub async fn get_wave(
     queue: Option<Vec<String>>,
     session: Option<String>,
     station: Option<String>,
+    seeds: Option<Vec<String>>,
+    track_to_start_from: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<WaveResponse, String> {
     let sess = state.session()?;
     let station = station.unwrap_or_else(|| DEFAULT_STATION.to_string());
     Yandex::new(&sess.token)
-        .wave_session(&station, session.as_deref(), &queue.unwrap_or_default())
+        .wave_session(
+            &station,
+            session.as_deref(),
+            &queue.unwrap_or_default(),
+            seeds.as_deref(),
+            track_to_start_from.as_deref(),
+        )
         .await
 }
 
@@ -56,28 +68,40 @@ pub async fn wave_feedback(
 ) -> Result<Ok_, String> {
     let session = state.session()?;
     let client = Yandex::new(&session.token);
-    let ok = match payload.kind.as_str() {
-        "like" => match payload.track_id.as_deref() {
-            Some(id) => client.like(session.uid, id, false).await?,
-            None => false,
-        },
-        "dislike" => match payload.track_id.as_deref() {
-            Some(id) => client.like(session.uid, id, true).await?,
-            None => false,
-        },
-        other => {
-            client
-                .feedback(
-                    &payload.station_id,
-                    other,
-                    payload.track_id.as_deref(),
-                    payload.batch_id.as_deref(),
-                    payload.total_played_seconds,
-                )
-                .await?
-        }
-    };
+    let ok = client
+        .feedback(
+            &payload.station_id,
+            payload.session_id.as_deref(),
+            &payload.kind,
+            payload.track_id.as_deref(),
+            payload.batch_id.as_deref(),
+            payload.total_played_seconds,
+            payload.timestamp.as_deref(),
+        )
+        .await
+        .unwrap_or(false);
     Ok(Ok_ { ok })
+}
+
+#[tauri::command]
+pub async fn get_wave_last(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).wave_last().await
+}
+
+#[tauri::command]
+pub async fn wave_last_reset(state: State<'_, AppState>) -> Result<bool, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).wave_last_reset().await
+}
+
+#[tauri::command]
+pub async fn get_wave_settings(
+    seeds: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let session = state.session()?;
+    Yandex::new(&session.token).wave_settings(seeds.as_deref()).await
 }
 
 #[derive(Deserialize)]
@@ -95,11 +119,10 @@ pub struct StationSettingsPayload {
 
 #[tauri::command]
 pub async fn station_info(
-    station: Option<String>,
+    station: String,
     state: State<'_, AppState>,
 ) -> Result<StationInfoDto, String> {
     let session = state.session()?;
-    let station = station.unwrap_or_else(|| DEFAULT_STATION.to_string());
     Yandex::new(&session.token).station_info(&station).await
 }
 
@@ -109,8 +132,7 @@ pub async fn set_station_settings(
     state: State<'_, AppState>,
 ) -> Result<Ok_, String> {
     let session = state.session()?;
-    let client = Yandex::new(&session.token);
-    let ok = client
+    let ok = Yandex::new(&session.token)
         .set_station_settings(
             &payload.station,
             payload.language.as_deref(),

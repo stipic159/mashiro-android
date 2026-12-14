@@ -87,15 +87,22 @@ const tracks = ref<Track[]>([]);
 const loading = ref(false);
 
 function playFrom(i: number) {
-  if (tracks.value.length) void player.playQueue(tracks.value, i);
+  if (tracks.value.length)
+    void player.playQueue(tracks.value, i, {
+      source: { type: "liked" },
+    });
 }
 
 function shufflePlay() {
   if (!tracks.value.length) return;
   const start = Math.floor(Math.random() * tracks.value.length);
-  void player.playQueue(tracks.value, start).then(() => {
-    if (!player.shuffle) player.toggleShuffle();
-  });
+  void player
+    .playQueue(tracks.value, start, {
+      source: { type: "liked" },
+    })
+    .then(() => {
+      if (!player.shuffle) player.toggleShuffle();
+    });
 }
 
 onMounted(() => {

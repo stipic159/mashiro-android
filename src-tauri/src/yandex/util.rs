@@ -70,6 +70,14 @@ pub fn map_track(t: &YTrack) -> TrackDto {
         .cover_uri
         .clone()
         .or_else(|| album.and_then(|a| a.cover_uri.clone()));
+    let smart_duration = t
+        .smart_preview_params
+        .as_ref()
+        .and_then(|params| params.duration_ms);
+    let smart_preview = smart_duration.is_some()
+        || t.special_audio_resources
+            .iter()
+            .any(|resource| resource == "smart_preview");
     TrackDto {
         id: val_to_id(&t.id),
         title: t.title.clone().unwrap_or_default(),
@@ -79,6 +87,8 @@ pub fn map_track(t: &YTrack) -> TrackDto {
         cover_url: cover_url(&cover_uri),
         cover_url_large: img(cover_uri.as_deref(), "1000x1000"),
         duration_ms: t.duration_ms,
+        preview_duration_ms: smart_duration.or(t.preview_duration_ms),
+        smart_preview,
         available: t.available.unwrap_or(true),
     }
 }
@@ -87,7 +97,33 @@ pub fn map_album_brief(a: &YAlbum) -> AlbumBriefDto {
     AlbumBriefDto {
         id: val_to_id(&a.id),
         title: a.title.clone().unwrap_or_default(),
+        artist: a
+            .artists
+            .first()
+            .and_then(|ar| ar.name.clone())
+            .unwrap_or_default(),
         cover_url: cover_url(&a.cover_uri),
         year: a.year,
     }
+}
+
+pub fn format_iso_timestamp(epoch_secs: u64) -> String {
+    let days = epoch_secs / 86400;
+    let rem_secs = epoch_secs % 86400;
+    let hours = rem_secs / 3600;
+    let minutes = (rem_secs % 3600) / 60;
+    let seconds = rem_secs % 60;
+
+    let z = days as i64 + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+
+    format!("{y:04}-{m:02}-{d:02}T{hours:02}:{minutes:02}:{seconds:02}Z")
 }

@@ -3,9 +3,17 @@
     <div class="settings-group-head">
       <h2>Поведение</h2>
       <p>
-        Как приложение ведёт себя во время работы: внешние эффекты, окно,
+        Настройте фоновые процессы, анимации,
         воспроизведение и фильтры контента.
       </p>
+    </div>
+
+    <div class="settings-subgroup">
+      <div class="settings-subgroup-head">
+        <h3>Фоновое воспроизведение</h3>
+        <p>Если музыка останавливается при выключенном экране, откройте «Батарея» и выберите «Без ограничений» для Mashiro. Расход заряда может увеличиться.</p>
+      </div>
+      <button class="btn-solid" type="button" @click="openBattery">Настройки Android</button>
     </div>
 
     <div class="settings-subgroup">
@@ -38,6 +46,12 @@
         @update:model-value="ui.set('animations', $event)"
       />
       <SettingToggle
+        :model-value="ui.settings.hapticFeedback"
+        label="Тактильный отклик (Haptic Feedback)"
+        description="Приятная микровибрация при нажатии кнопок плеера, переключении табов, перемотке и отметке «Нравится»."
+        @update:model-value="ui.set('hapticFeedback', $event)"
+      />
+      <SettingToggle
         v-if="!isMobile"
         :model-value="ui.settings.thinScrollbar"
         label="Тонкие полосы прокрутки"
@@ -49,19 +63,19 @@
     <div v-if="!isMobile" class="settings-subgroup">
       <div class="settings-subgroup-head">
         <h3>Обложки и миниатюры</h3>
-        <p>Показывать ли картинки в боковой панели и в плеере.</p>
+        <p>Изображения в коллекции и мини-плеере.</p>
       </div>
 
       <SettingToggle
         :model-value="ui.settings.showPlaylistCovers"
-        label="Обложки плейлистов в боковой панели"
+        label="Обложки плейлистов в коллекции"
         description="Рядом с названием каждого плейлиста показывается его миниатюра."
         @update:model-value="ui.set('showPlaylistCovers', $event)"
       />
       <SettingToggle
         :model-value="ui.settings.showPlayerArtwork"
         label="Обложка трека в нижней панели"
-        description="Квадрат с обложкой слева от названия трека. По клику открывается альбом."
+        description="Миниатюра слева от названия трека."
         @update:model-value="ui.set('showPlayerArtwork', $event)"
       />
     </div>
@@ -199,6 +213,15 @@
 </template>
 
 <script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
+import { Notify } from "quasar";
+
+function openBattery() {
+  void invoke("battery_settings").catch(() =>
+    Notify.create({ message: "Откройте настройки батареи Mashiro вручную" }),
+  );
+}
+
 import { computed } from "vue";
 import SettingSlider from "@/components/settings/SettingSlider.vue";
 import SettingToggle from "@/components/settings/SettingToggle.vue";

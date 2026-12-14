@@ -23,7 +23,28 @@ export type LyricsTranslateMode = "under" | "replace";
 // Что делать с треками, помеченными как AI-генерация.
 export type AiTrackAction = "none" | "skip" | "dislike";
 
+export const homeBlocks = {
+  playlists: "Твои плейлисты", picks: "Новое для тебя", waves: "Волны по настроению",
+  releases: "Новые релизы", concerts: "Концерты", neuro: "Нейромузыка",
+};
+export type HomeBlock = keyof typeof homeBlocks;
+export const shortcuts = [
+  ["/wave", "Волна", "sparkles"], ["/search", "Поиск", "search-2"],
+  ["/playlists", "Коллекция", "playlist-2"], ["/local", "На телефоне", "download-2"],
+  ["/liked", "Любимое", "heart"], ["/stats", "Статистика", "chart-bar"],
+  ["/concerts", "Концерты", "calendar"], ["/library", "Библиотека", "music"],
+] as const;
 export interface InterfaceSettings {
+  homeOrder: HomeBlock[];
+  homeHidden: HomeBlock[];
+  homeLabels: Partial<Record<HomeBlock,string>>;
+  shortcuts: string[];
+  showTabLabels: boolean;
+  headerTitle: string;
+  miniPrevious: boolean;
+  miniTime: boolean;
+  appFont: string;
+  waveArtwork: boolean;
   theme: ThemeName;
   accent: string;
   customBackground: string;
@@ -100,9 +121,20 @@ export interface InterfaceSettings {
   aiTrackAction: AiTrackAction;
   resumeLastSession: boolean;
   resumeAutoplay: boolean;
+  hapticFeedback: boolean;
 }
 
 export const defaultInterfaceSettings: InterfaceSettings = {
+  homeOrder: Object.keys(homeBlocks) as HomeBlock[],
+  homeHidden: [],
+  homeLabels: {},
+  shortcuts: ["/wave", "/search", "/playlists"],
+  showTabLabels: true,
+  headerTitle: "Mashiro",
+  miniPrevious: false,
+  miniTime: false,
+  appFont: "",
+  waveArtwork: true,
   theme: "black",
   accent: "#fa2d48",
   customBackground: "#09090b",
@@ -179,4 +211,5 @@ export const defaultInterfaceSettings: InterfaceSettings = {
   aiTrackAction: "none",
   resumeLastSession: true,
   resumeAutoplay: false,
+  hapticFeedback: true,
 };

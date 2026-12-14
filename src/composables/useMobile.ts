@@ -1,5 +1,6 @@
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { Platform } from "quasar";
+import { triggerHaptic as triggerHapticNative, haptic, type HapticType } from "./useHaptic";
 
 const width = ref(typeof window !== "undefined" ? window.innerWidth : 1024);
 
@@ -11,13 +12,19 @@ if (typeof window !== "undefined") {
   window.addEventListener("resize", onResize, { passive: true });
 }
 
-export function vibrateTick(durationMs = 15) {
-  try {
-    if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-      navigator.vibrate(durationMs);
-    }
-  } catch {
-    // Ignore vibration errors if not permitted
+export function vibrateTick(durationMsOrType: number | HapticType = 15) {
+  if (typeof durationMsOrType === "string") {
+    triggerHapticNative(durationMsOrType);
+    return;
+  }
+  if (durationMsOrType <= 10) {
+    triggerHapticNative("tick");
+  } else if (durationMsOrType <= 20) {
+    triggerHapticNative("tap");
+  } else if (durationMsOrType <= 30) {
+    triggerHapticNative("medium");
+  } else {
+    triggerHapticNative("heavy");
   }
 }
 
@@ -30,13 +37,14 @@ export function useMobile() {
     return width.value > 768 && width.value <= 1024;
   });
 
-  const triggerHaptic = (durationMs = 15) => {
-    vibrateTick(durationMs);
+  const triggerHaptic = (durationMsOrType: number | HapticType = 15) => {
+    vibrateTick(durationMsOrType);
   };
 
   return {
     isMobile,
     isTablet,
     triggerHaptic,
+    haptic,
   };
 }

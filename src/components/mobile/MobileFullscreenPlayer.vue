@@ -1,5 +1,5 @@
 <template>
-  <Transition name="mobile-player-slide">
+  <Transition name="mobile-player-slide" @after-leave="onAfterLeave">
     <div
       v-if="player.fullscreen && player.current"
       class="mobile-fs-player"
@@ -26,8 +26,11 @@
           <Icon name="mingcute:down-line" :size="24" />
         </button>
 
+        <button type="button" class="fs-btn-icon" aria-label="Звук, таймер и текст" @click="toolsOpen = true">
+          <Icon name="mingcute:settings-3-line" :size="21" />
+        </button>
         <div class="fs-source-indicator ellipsis">
-          <span v-if="player.isWave">Моя волна</span>
+          <span v-if="player.isWave">{{ player.stationName || "Моя волна" }}</span>
           <span v-else-if="player.playingLocal">Локальный файл</span>
           <span v-else-if="player.censorReplaced">Без цензуры (FckCensor)</span>
           <span v-else>Сейчас играет</span>
@@ -45,85 +48,104 @@
 
       <!-- Center Stage: Artwork / Lyrics / Queue -->
       <div class="fs-stage-container">
-        <!-- 1. Cover Art Mode -->
-        <div
-          v-if="stageMode === 'cover'"
-          class="fs-artwork-container"
-          @touchstart.stop="onArtTouchStart"
-          @touchmove.stop="onArtTouchMove"
-          @touchend.stop="onArtTouchEnd"
-          @touchcancel.stop="onArtTouchEnd"
-        >
+        <Transition name="fs-mode-fade" mode="out-in">
+          <!-- 1. Cover Art Mode -->
           <div
-            class="fs-artwork-card"
-            :class="{ 'is-playing': player.isPlaying }"
-            :style="artCardStyle"
+            v-if="stageMode === 'cover'"
+            key="cover"
+            class="fs-artwork-container"
+            @touchstart.stop="onArtTouchStart"
+            @touchmove.stop="onArtTouchMove"
+            @touchend.stop="onArtTouchEnd"
+            @touchcancel.stop="onArtTouchEnd"
           >
-            <img
-              v-if="player.current.cover_url"
-              :src="player.current.cover_url"
-              :alt="player.current.title"
-              class="fs-cover-img"
-              loading="eager"
-              draggable="false"
-            />
-            <div v-else class="fs-cover-fallback">
-              <Icon name="mingcute:music-line" :size="80" />
-            </div>
-          </div>
-        </div>
-
-        <!-- 2. Lyrics Mode -->
-        <div
-          v-else-if="stageMode === 'lyrics'"
-          class="fs-stage-sheet fs-lyrics-panel"
-        >
-          <div v-if="player.lyricsLoading" class="fs-stage-empty">
-            <q-spinner-dots size="36px" color="white" />
-            <span class="fs-empty-label">Загрузка текста...</span>
-          </div>
-
-          <div v-else-if="!hasLyricsText" class="fs-stage-empty">
-            <Icon name="mingcute:file-forbid-line" :size="36" class="faint" />
-            <span class="fs-empty-label">{{ player.lyricsError || "Текст песни недоступен" }}</span>
-          </div>
-
-          <div
-            v-else
-            ref="lyricsScrollerRef"
-            class="fs-lyrics-scroller"
-          >
-            <div class="fs-lyrics-spacer" />
             <div
-              v-for="(line, idx) in lyricsLines"
-              :key="idx"
-              :ref="(el) => setLineEl(el, idx)"
-              class="fs-lyric-line"
-              :class="{
-                'is-active': isSynced && idx === player.activeLine,
-                'is-passed': isSynced && player.activeLine !== -1 && idx < player.activeLine,
-                'is-upcoming': isSynced && player.activeLine !== -1 && idx > player.activeLine,
-                'is-clickable': isSynced
-              }"
-              @click="onLineClick(line)"
+              class="fs-artwork-card"
+              :class="{ 'is-playing': player.isPlaying }"
+              :style="artCardStyle"
             >
-              {{ line.text || "•••" }}
+              <img
+                v-if="player.current.cover_url"
+                :src="player.current.cover_url"
+                :alt="player.current.title"
+                class="fs-cover-img"
+                loading="eager"
+                draggable="false"
+              />
+              <div v-else class="fs-cover-fallback">
+                <Icon name="mingcute:music-line" :size="80" />
+              </div>
             </div>
-            <div class="fs-lyrics-spacer" />
           </div>
-        </div>
 
-        <!-- 3. Queue Mode -->
-        <div
-          v-else-if="stageMode === 'queue'"
-          class="fs-stage-sheet fs-queue-panel"
-        >
-          <div class="fs-queue-panel-header">
-            <div class="fs-queue-panel-title">
-              <span>Очередь</span>
-              <span class="fs-queue-panel-count">{{ player.index + 1 }} / {{ player.queue.length }}</span>
+          <!-- 2. Lyrics Mode -->
+          <div
+            v-else-if="stageMode === 'lyrics'"
+            key="lyrics"
+            class="fs-stage-sheet fs-lyrics-panel"
+            @touchstart.stop
+            @touchmove.stop
+            @touchend.stop
+          >
+            <div v-if="player.lyricsLoading" class="fs-stage-empty">
+              <q-spinner-dots size="36px" color="white" />
+              <span class="fs-empty-label">Загрузка текста...</span>
             </div>
+
+            <div v-else-if="!hasLyricsText" class="fs-stage-empty">
+              <Icon name="mingcute:file-forbid-line" :size="36" class="faint" />
+              <span class="fs-empty-label">{{ player.lyricsError || "Текст песни недоступен" }}</span>
+            </div>
+
+            <div
+              v-else
+              ref="lyricsScrollerRef"
+              class="fs-lyrics-scroller"
+            >
+              <div class="fs-lyrics-spacer" />
+              <div
+                v-for="(line, idx) in lyricsLines"
+                :key="idx"
+                :ref="(el) => setLineEl(el, idx)"
+                class="fs-lyric-line"
+                :style="{ textAlign: ui.settings.lyricsAlign, fontFamily: 'var(--lyrics-font)', lineHeight: ui.settings.lyricsLineHeight,
+                  fontSize: Math.max(14, ui.settings.lyricsFontSize * (idx === player.activeLine ? .7 : .57)) + 'px' }"
+                :class="{
+                  'is-active': isSynced && idx === player.activeLine,
+                  'is-passed': isSynced && player.activeLine !== -1 && idx < player.activeLine,
+                  'is-upcoming': isSynced && player.activeLine !== -1 && idx > player.activeLine,
+                  'is-clickable': isSynced
+                }"
+                @click="onLineClick(line)"
+              >
+                <span v-if="!translation(idx) || ui.settings.lyricsTranslateMode !== 'replace'">{{ line.text || "•••" }}</span>
+                <span v-if="translation(idx)" :class="{ 'translated-line': ui.settings.lyricsTranslateMode === 'under' }">{{ translation(idx) }}</span>
+              </div>
+              <div class="fs-lyrics-spacer" />
+            </div>
+          </div>
+
+          <!-- 3. Queue Mode -->
+          <div
+            v-else-if="stageMode === 'queue'"
+            key="queue"
+            class="fs-stage-sheet fs-queue-panel"
+            @touchstart.stop
+            @touchmove.stop
+            @touchend.stop
+          >
+            <div class="fs-queue-panel-header">
+              <div class="fs-queue-panel-title">
+                <span>Очередь</span>
+                <span class="fs-queue-panel-count">{{ player.index + 1 }} / {{ player.queue.length }}</span>
+              </div>
             <div class="fs-queue-panel-actions">
+              <button type="button" class="fs-queue-tool-btn" aria-label="Сохранить очередь в плейлист" :disabled="saving" @click="savePlaylist">
+                <Icon name="mingcute:playlist-line" :size="18" />
+              </button>
+              <button type="button" class="fs-queue-tool-btn" aria-label="Убрать повторы" @click="player.dedupeQueue()">
+                <Icon name="mingcute:filter-line" :size="18" />
+              </button>
               <button
                 type="button"
                 class="fs-queue-tool-btn"
@@ -177,6 +199,10 @@
                 <div class="fs-queue-artist ellipsis">{{ artistNames(track.artists) }}</div>
               </div>
 
+              <button v-if="idx > player.index + 1" type="button" class="fs-queue-remove-btn"
+                aria-label="Включить следующим" @click.stop="player.moveNext(idx)">
+                <Icon name="mingcute:arrow-up-line" :size="18" />
+              </button>
               <button
                 type="button"
                 class="fs-queue-remove-btn"
@@ -188,8 +214,11 @@
             </div>
           </div>
         </div>
+        </Transition>
       </div>
 
+      <AudioSpectrum v-if="player.isPlaying && ui.settings.animations &&
+        (stageMode === 'lyrics' ? ui.settings.lyricsVisualizer : stageMode === 'cover' && ui.settings.playerVisualizer)" />
       <!-- Track Information & Badges -->
       <div class="fs-info-section">
         <div class="fs-meta-left">
@@ -227,6 +256,7 @@
 
         <button
           type="button"
+          v-if="!player.current.id.startsWith('local:')"
           class="fs-like-btn"
           :class="{ 'is-liked': isLiked }"
           @click="toggleLike"
@@ -253,7 +283,7 @@
           @change="onSeekCommit"
           @pan="onPan"
         />
-        <div class="fs-time-row">
+        <div v-if="ui.settings.playerShowTimes" class="fs-time-row">
           <span>{{ formatTime(seekValue) }}</span>
           <span>-{{ formatTime(remainingTime) }}</span>
         </div>
@@ -262,6 +292,8 @@
       <!-- Primary Thumb Controls -->
       <div class="fs-controls-section">
         <button
+          v-if="ui.playerZone('shuffle') !== 'off'"
+          :style="{ order: ui.settings.playerOrder.indexOf('shuffle') }"
           type="button"
           class="fs-ctrl-sub"
           :class="{ active: player.shuffle }"
@@ -272,6 +304,8 @@
         </button>
 
         <button
+          v-if="ui.playerZone('prev') !== 'off'"
+          :style="{ order: ui.settings.playerOrder.indexOf('prev') }"
           type="button"
           class="fs-ctrl-btn"
           :disabled="!player.hasPrev"
@@ -282,6 +316,8 @@
         </button>
 
         <button
+          v-if="ui.playerZone('play') !== 'off'"
+          :style="{ order: ui.settings.playerOrder.indexOf('play') }"
           type="button"
           class="fs-play-btn"
           aria-label="Воспроизведение/Пауза"
@@ -294,6 +330,8 @@
         </button>
 
         <button
+          v-if="ui.playerZone('next') !== 'off'"
+          :style="{ order: ui.settings.playerOrder.indexOf('next') }"
           type="button"
           class="fs-ctrl-btn"
           :disabled="!player.hasNext"
@@ -304,6 +342,8 @@
         </button>
 
         <button
+          v-if="ui.playerZone('repeat') !== 'off'"
+          :style="{ order: ui.settings.playerOrder.indexOf('repeat') }"
           type="button"
           class="fs-ctrl-sub"
           :class="{ active: player.repeat !== 'off' }"
@@ -340,6 +380,7 @@
         </button>
       </div>
 
+      <PlaybackTools v-model="toolsOpen" />
       <!-- Track Bottom Sheet -->
       <TrackBottomSheet
         v-if="showTrackMenu && player.current"
@@ -361,7 +402,18 @@ import TrackBottomSheet from "./TrackBottomSheet.vue";
 import { isAiArtist } from "@/lib/aiTag";
 import { getOverride } from "@/lib/censorOverrides";
 
+import { useSaveQueue } from "@/composables/useSaveQueue";
+import { useUiStore } from "@/stores/ui";
+import { seekTime } from "@/lib/lyricsTiming";
+import AudioSpectrum from "./AudioSpectrum.vue";
+import PlaybackTools from "./PlaybackTools.vue";
 const player = usePlayerStore();
+const { saving, savePlaylist } = useSaveQueue();
+const ui = useUiStore();
+const toolsOpen = ref(false);
+function translation(index: number) {
+  return ui.settings.lyricsTranslate && player.lyricsTranslation?.[index];
+}
 const library = useLibraryStore();
 const router = useRouter();
 
@@ -384,7 +436,7 @@ function setLineEl(el: any, index: number) {
 function onLineClick(line: { time_ms: number; text: string }) {
   if (isSynced.value && line.time_ms !== undefined) {
     vibrateTick(10);
-    player.seek(line.time_ms / 1000);
+    player.seek(seekTime(line.time_ms, player.lyricsDelay));
   }
 }
 
@@ -451,24 +503,37 @@ watch(
   },
 );
 
-watch(
-  () => player.fullscreen,
-  (open) => {
-    if (!open) {
-      stageMode.value = "cover";
-    }
-  },
-);
+function onAfterLeave() {
+  stageMode.value = "cover";
+  showTrackMenu.value = false;
+}
 
 function onAndroidBack(e: Event) {
   if (player.fullscreen) {
     if (showTrackMenu.value) {
       e.stopImmediatePropagation();
+      e.preventDefault();
       showTrackMenu.value = false;
       return;
     }
     if (stageMode.value !== "cover") {
       e.stopImmediatePropagation();
+      e.preventDefault();
+      stageMode.value = "cover";
+      return;
+    }
+  }
+}
+
+function onFsBack(e: Event) {
+  if (player.fullscreen) {
+    if (showTrackMenu.value) {
+      e.preventDefault();
+      showTrackMenu.value = false;
+      return;
+    }
+    if (stageMode.value !== "cover") {
+      e.preventDefault();
       stageMode.value = "cover";
       return;
     }
@@ -477,10 +542,12 @@ function onAndroidBack(e: Event) {
 
 onMounted(() => {
   window.addEventListener("android-back-pressed", onAndroidBack, true);
+  window.addEventListener("mashiro-fs-back", onFsBack);
 });
 
 onUnmounted(() => {
   window.removeEventListener("android-back-pressed", onAndroidBack, true);
+  window.removeEventListener("mashiro-fs-back", onFsBack);
 });
 
 const scrubbing = ref<number | null>(null);
@@ -539,13 +606,16 @@ function commitSeek(target: number) {
 function onSeekInput(value: number | null) {
   if (value !== null && isFinite(value)) {
     scrubbing.value = Number(value);
+    vibrateTick("tick");
   }
 }
 
 function onPan(phase: "start" | "end" | string) {
   if (phase === "start") {
+    vibrateTick("tick");
     if (scrubbing.value === null) scrubbing.value = player.progress;
   } else if (phase === "end") {
+    vibrateTick("tap");
     const target = scrubbing.value ?? player.progress;
     if (target !== null && isFinite(target)) {
       commitSeek(target);
@@ -556,6 +626,7 @@ function onPan(phase: "start" | "end" | string) {
 }
 
 function onSeekCommit(value: number | null) {
+  vibrateTick("tap");
   const target = (value !== null && isFinite(value)) ? Number(value) : (scrubbing.value ?? player.progress);
   if (target !== null && isFinite(target)) {
     commitSeek(target);
@@ -597,7 +668,6 @@ const repeatLabel = computed(() => {
 
 function close() {
   vibrateTick(10);
-  stageMode.value = "cover";
   player.fullscreen = false;
 }
 
@@ -607,8 +677,9 @@ function openTrackMenu() {
 }
 
 function toggleLike() {
-  if (!player.current) return;
-  vibrateTick(15);
+  if (!player.current || player.current.id.startsWith("local:")) return;
+  const isLiked = library.liked(player.current.id);
+  vibrateTick(isLiked ? "tap" : "like");
   void library.toggleLike(player.current);
 }
 
@@ -733,11 +804,12 @@ function onBgTouchEnd(e: TouchEvent) {
 
 .fs-ambient-bg {
   position: absolute;
-  inset: -40px;
+  inset: -24px;
   background-size: cover;
   background-position: center;
-  filter: blur(50px) brightness(0.35) saturate(160%);
-  transform: scale(1.15);
+  filter: blur(28px) brightness(0.3) saturate(140%);
+  transform: translate3d(0, 0, 0) scale(1.08);
+  will-change: transform;
   pointer-events: none;
   z-index: 0;
 }
@@ -865,6 +937,7 @@ function onBgTouchEnd(e: TouchEvent) {
   color: rgba(255, 255, 255, 0.6);
 }
 
+.translated-line { display: block; opacity: .8; font-size: .82em; margin-top: 6px; }
 /* Lyrics */
 .fs-lyrics-panel {
   padding: 0;
@@ -873,6 +946,7 @@ function onBgTouchEnd(e: TouchEvent) {
 .fs-lyrics-scroller {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scroll-behavior: smooth;
   padding: 0 20px;
@@ -932,6 +1006,7 @@ function onBgTouchEnd(e: TouchEvent) {
   flex-shrink: 0;
 }
 
+.fs-queue-panel-actions { display: flex; align-items: center; gap: 4px; }
 .fs-queue-panel-title {
   display: flex;
   align-items: center;
@@ -970,6 +1045,7 @@ function onBgTouchEnd(e: TouchEvent) {
 .fs-queue-scroller {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding: 8px 10px;
   display: flex;
@@ -1273,5 +1349,20 @@ function onBgTouchEnd(e: TouchEvent) {
 .mobile-player-slide-leave-to {
   transform: translateY(100%);
   opacity: 0;
+}
+
+.fs-mode-fade-enter-active,
+.fs-mode-fade-leave-active {
+  transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fs-mode-fade-enter-from {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+.fs-mode-fade-leave-to {
+  opacity: 0;
+  transform: scale(1.02);
 }
 </style>

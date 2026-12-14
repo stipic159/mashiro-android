@@ -11,6 +11,11 @@
           </button>
         </div>
 
+        <button type="button" class="btn-solid q-mt-md" @click="router.push('/local')">
+          <Icon name="mingcute:download-2-line" :size="18" />
+          На устройстве
+        </button>
+
         <div v-if="loading" class="q-mt-xl">
           <q-spinner size="24px" color="primary" />
         </div>
@@ -29,7 +34,7 @@
                 <img
                   loading="lazy"
                   decoding="async"
-                  v-if="pl.cover_url"
+                  v-if="ui.settings.showPlaylistCovers && pl.cover_url"
                   :src="pl.cover_url"
                 />
                 <Icon v-else name="mingcute:playlist-2-line" :size="26" class="faint" />
@@ -86,6 +91,12 @@
                     <span>Открыть плейлист</span>
                   </div>
                   <div class="menu-sep" />
+                  <div class="menu-item" v-close-popup @click="player.waveByPlaylist(pl)">
+                    <Icon name="mingcute:wave-line" /> Волна по плейлисту
+                  </div>
+                  <div class="menu-item" v-close-popup @click="sendLink(playlistUrl(pl.kind, pl.owner_uid))">
+                    <Icon name="mingcute:share-forward-line" /> Отправить ссылку
+                  </div>
                   <div class="menu-item" v-close-popup @click="rename(pl)">
                     <Icon name="mingcute:pencil-line" :size="17" />
                     <span>Переименовать</span>
@@ -177,6 +188,9 @@
                     <Icon name="mingcute:album-line" :size="17" />
                     <span>Открыть альбом</span>
                   </div>
+                  <div class="menu-item" v-close-popup @click="sendLink(albumUrl(al.id))">
+                    <Icon name="mingcute:share-forward-line" /> Отправить ссылку
+                  </div>
                   <div
                     class="menu-item danger"
                     v-close-popup
@@ -220,7 +234,7 @@
                   @click="router.push(`/playlists/${pl.kind}`)"
                 >
                   <img
-                    v-if="pl.cover_url"
+                    v-if="ui.settings.showPlaylistCovers && pl.cover_url"
                     :src="pl.cover_url"
                     loading="lazy"
                     decoding="async"
@@ -289,11 +303,15 @@ import type { Playlist, Track } from "@/api/types";
 import { plural } from "@/lib/format";
 import { readCache, swr, writeCache } from "@/lib/cache";
 import { askConfirm, askText } from "@/lib/dialogs";
+import { sendLink } from "@/lib/share";
+import { albumUrl, playlistUrl } from "@/lib/links";
+import { useUiStore } from "@/stores/ui";
 import { useLibraryStore } from "@/stores/library";
 import { usePlayerStore } from "@/stores/player/index";
 
 const router = useRouter();
 const library = useLibraryStore();
+const ui = useUiStore();
 const player = usePlayerStore();
 const playlists = ref<Playlist[]>([]);
 const loading = ref(false);

@@ -74,7 +74,7 @@
 
 .q-slider__selection,
 .q-toggle__inner--truthy .q-toggle__track,
-.q-toggle__inner--truthy .q-toggle__thumb {
+.q-toggle__inner--truthy .q-toggle__thumb::after {
   color: var(--accent) !important;
   background: var(--accent) !important;
 }

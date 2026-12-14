@@ -1,10 +1,15 @@
 package app.mashiro.client
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import app.tauri.annotation.Command
@@ -51,6 +56,11 @@ class FullscreenPayload {
     var open: Boolean = false
 }
 
+@InvokeArg
+class HapticPayload {
+    var type: String = "light"
+}
+
 @TauriPlugin
 class MediaPlugin(private val activity: Activity) : Plugin(activity), MashiroMediaService.Companion.MediaEventListener {
 
@@ -69,6 +79,7 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity), MashiroMed
         if (instance === this) {
             instance = null
         }
+        Spectrum.enabled = false
         mWebView = null
         super.onDestroy()
     }
@@ -138,6 +149,66 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity), MashiroMed
     }
 
     @Command
+    fun shareLink(invoke: Invoke) {
+        val link = JSONObject(invoke.getRawArgs()).getString("url")
+        activity.runOnUiThread {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, link)
+            }
+            runCatching { activity.startActivity(Intent.createChooser(send, "Поделиться")) }
+                .onSuccess { invoke.resolve() }
+                .onFailure { invoke.reject("Не удалось открыть список приложений") }
+        }
+    }
+
+    @Command
+    fun accountSecret(invoke: Invoke) {
+        val args = JSONObject(invoke.getRawArgs())
+        val name = args.getString("name")
+        val value = if (args.isNull("value")) null else args.getString("value")
+        AccountStorage.submit(activity.applicationContext, name, value, invoke)
+    }
+
+    @Command
+    fun audioFolders(invoke: Invoke) {
+        val args = JSONObject(invoke.getRawArgs())
+        if (args.optBoolean("add")) {
+            activity.runOnUiThread { (activity as MainActivity).chooseAudioFolder(invoke) }
+        } else {
+            AudioFolders.scan(activity.applicationContext, invoke, args.optString("remove", "").takeIf { it.isNotEmpty() })
+        }
+    }
+
+    @Command
+    fun importAudio(invoke: Invoke) {
+        val dir = java.io.File(JSONObject(invoke.getRawArgs()).getString("dir"))
+        activity.runOnUiThread { (activity as MainActivity).importAudio(invoke, dir) }
+    }
+
+    @Command
+    fun requestNetwork(invoke: Invoke) {
+        activity.runOnUiThread { (activity as MainActivity).requestNetwork(invoke) }
+    }
+
+    @Command
+    fun moveToBackground(invoke: Invoke) {
+        activity.runOnUiThread {
+            activity.moveTaskToBack(true)
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun batterySettings(invoke: Invoke) {
+        activity.runOnUiThread {
+            runCatching { (activity as MainActivity).openBatterySettings() }
+                .onSuccess { invoke.resolve() }
+                .onFailure { invoke.reject("Не удалось открыть настройки батареи") }
+        }
+    }
+
+    @Command
     fun play(invoke: Invoke) {
         val raw = try { invoke.getRawArgs() } catch (_: Exception) { "{}" }
         var id = ""
@@ -172,7 +243,7 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity), MashiroMed
             } catch (_: Exception) {}
         }
 
-        Log.d("MediaPlugin", "play -> id=$id, title=$title, streamUrl=$streamUrl, startPositionMs=$startPositionMs")
+        activity.runOnUiThread { (activity as MainActivity).suggestBackgroundPlayback() }
         ensureServiceRunning()
 
         MashiroMediaService.play(
@@ -184,6 +255,18 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity), MashiroMed
             streamUrl = streamUrl,
             startPositionMs = startPositionMs
         )
+        invoke.resolve()
+    }
+
+    @Command
+    fun clearUpcoming(invoke: Invoke) {
+        MashiroMediaService.clearUpcoming()
+        invoke.resolve()
+    }
+
+    @Command
+    fun setSpectrum(invoke: Invoke) {
+        Spectrum.enabled = JSONObject(invoke.getRawArgs()).getBoolean("enabled")
         invoke.resolve()
     }
 
@@ -440,6 +523,120 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity), MashiroMed
     fun clearCache(invoke: Invoke) {
         MashiroMediaService.clearAudioCache(activity)
         invoke.resolve()
+    }
+
+    @Command
+    fun haptic(invoke: Invoke) {
+        val raw = try { invoke.getRawArgs() } catch (_: Exception) { "{}" }
+        var type = "light"
+        var ok = false
+        try {
+            val payload = invoke.parseArgs(HapticPayload::class.java)
+            if (payload.type.isNotEmpty()) {
+                type = payload.type
+                ok = true
+            }
+        } catch (_: Exception) {}
+
+        if (!ok) {
+            try {
+                val json = JSONObject(raw)
+                if (json.has("type")) {
+                    type = json.optString("type", "light")
+                }
+            } catch (_: Exception) {}
+        }
+
+        triggerHapticFeedback(type)
+        invoke.resolve()
+    }
+
+    private fun triggerHapticFeedback(type: String) {
+        activity.runOnUiThread {
+            try {
+                val view = mWebView ?: activity.window.decorView
+                view.isHapticFeedbackEnabled = true
+
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING or HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                } else {
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                }
+
+                var performed = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    when (type) {
+                        "tick", "selection", "clock" -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK, flags)
+                        }
+                        "confirm", "success", "like" -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.CONFIRM, flags)
+                        }
+                        "reject", "error", "dislike" -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.REJECT, flags)
+                        }
+                        "gesture" -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.GESTURE_START, flags)
+                        }
+                        "heavy", "long_press" -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, flags)
+                        }
+                        else -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, flags)
+                        }
+                    }
+                } else {
+                    when (type) {
+                        "tick", "selection", "clock" -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK, flags)
+                        }
+                        "heavy", "long_press" -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, flags)
+                        }
+                        else -> {
+                            performed = view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, flags)
+                        }
+                    }
+                }
+
+                if (!performed) {
+                    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val vm = activity.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                        vm?.defaultVibrator
+                    } else {
+                        @Suppress("DEPRECATION")
+                        activity.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    }
+
+                    if (vibrator != null && vibrator.hasVibrator()) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val effect = when (type) {
+                                "tick", "selection", "clock" -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+                                "heavy", "long_press" -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
+                                "confirm", "success", "like" -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+                                "reject", "error", "dislike" -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK)
+                                else -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+                            }
+                            vibrator.vibrate(effect)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val ms = when (type) {
+                                "tick", "selection", "clock" -> 10L
+                                "heavy", "long_press" -> 40L
+                                "confirm", "success", "like" -> 25L
+                                "reject", "error", "dislike" -> 35L
+                                else -> 15L
+                            }
+                            vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            vibrator.vibrate(15L)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("MediaPlugin", "Haptic feedback error: ${e.message}")
+            }
+        }
     }
 
     companion object {

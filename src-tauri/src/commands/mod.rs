@@ -5,6 +5,8 @@ mod library;
 pub mod media;
 mod playback;
 mod radio;
+mod share;
+pub use share::*;
 
 pub use ai::*;
 pub use auth::*;

@@ -14,7 +14,7 @@
   >
     <div
       v-if="reorderable"
-      class="handle"
+      class="handle" style="touch-action: none"
       @pointerdown.stop.prevent="emit('reorderStart', index, $event)"
     >
       <Icon name="mingcute:dots-line" :size="16" />
@@ -188,7 +188,7 @@ const showSheet = ref(false);
 
 function openOptions() {
   if (isMobile.value) {
-    vibrateTick(10);
+    vibrateTick("heavy");
     showSheet.value = true;
   }
 }
@@ -202,6 +202,7 @@ const emit = defineEmits<{
 
 function onRowClick(event: MouseEvent) {
   if (isMobile.value) {
+    vibrateTick("tick");
     emit("play");
     return;
   }
@@ -211,6 +212,7 @@ function onRowClick(event: MouseEvent) {
 }
 
 function onPlayClick() {
+  vibrateTick("tap");
   if (isCurrent.value) {
     player.toggle();
     return;

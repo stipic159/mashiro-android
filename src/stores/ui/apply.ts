@@ -26,6 +26,7 @@ function lyricsFontStack(settings: InterfaceSettings): string {
 
 export function applyInterfaceSettings(settings: InterfaceSettings): void {
   const root = document.documentElement;
+  document.body.style.fontFamily = settings.appFont || "";
   const preset =
     settings.theme === "custom" ? null : themePalettes[settings.theme];
 

@@ -21,6 +21,15 @@ export interface MediaSessionHandlers {
   seekBy: (offset: number) => void;
 }
 
+export type MediaSessionOwner = "main" | "neuro";
+
+export interface MediaSessionMetadata {
+  title: string;
+  artist: string;
+  album: string;
+  artwork?: string | null;
+}
+
 const MANAGED_ACTIONS: MediaSessionAction[] = [
   "play",
   "pause",
@@ -35,6 +44,15 @@ const MANAGED_ACTIONS: MediaSessionAction[] = [
 const ARTWORK_SIZES = ["100x100", "200x200", "400x400", "600x600"];
 
 let enabled = true;
+let owner: MediaSessionOwner = "main";
+
+export function setMediaSessionOwner(value: MediaSessionOwner): void {
+  owner = value;
+}
+
+export function mediaSessionOwner(): MediaSessionOwner {
+  return owner;
+}
 
 function session(): MediaSession | null {
   if (typeof navigator === "undefined") return null;
@@ -135,25 +153,37 @@ export function bindMediaSession(handlers: MediaSessionHandlers): void {
   });
 }
 
-export function updateMediaMetadata(track: Track | null): void {
+export function updateMediaMetadataInfo(info: MediaSessionMetadata): void {
   const s = session();
   if (!s || !enabled) return;
+  const Ctor = metadataCtor();
+  if (!Ctor) return;
+  try {
+    s.metadata = new Ctor({
+      title: info.title || "",
+      artist: info.artist || "",
+      album: info.album || "",
+      artwork: artworkFor(info.artwork ?? null),
+    });
+  } catch {}
+}
+
+export function updateMediaMetadata(track: Track | null): void {
+  if (owner !== "main") return;
   if (!track) {
+    const s = session();
+    if (!s || !enabled) return;
     try {
       s.metadata = null;
     } catch {}
     return;
   }
-  const Ctor = metadataCtor();
-  if (!Ctor) return;
-  try {
-    s.metadata = new Ctor({
-      title: track.title || "",
-      artist: track.artists?.map((artist) => artist.name).join(", ") || "",
-      album: track.album_title || "",
-      artwork: artworkFor(track.cover_url),
-    });
-  } catch {}
+  updateMediaMetadataInfo({
+    title: track.title || "",
+    artist: track.artists?.map((artist) => artist.name).join(", ") || "",
+    album: track.album_title || "",
+    artwork: track.cover_url,
+  });
 }
 
 export function updatePlaybackState(

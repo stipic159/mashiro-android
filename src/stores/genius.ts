@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
-import { api } from "@/api/client";
+import { Notify } from "quasar";
+import { accountSecret, api } from "@/api/client";
 import type {
   GeniusArtist,
   GeniusHit,
@@ -86,9 +87,16 @@ export const useGeniusStore = defineStore("genius", {
   },
 
   actions: {
+    async restoreSecret() {
+      const stored = await accountSecret("genius");
+      if (stored) this.token = stored;
+      else if (this.token) await accountSecret("genius", this.token);
+      this.persist();
+    },
+
     persist() {
       const payload: GeniusSettings = {
-        token: this.token,
+        token: "",
         enabled: this.enabled,
         showQuotes: this.showQuotes,
       };
@@ -98,7 +106,11 @@ export const useGeniusStore = defineStore("genius", {
     },
 
     apply(patch: Partial<GeniusSettings>) {
-      if (patch.token !== undefined) this.token = patch.token;
+      if (patch.token !== undefined) {
+        this.token = patch.token;
+        void accountSecret("genius", patch.token).catch(() =>
+          Notify.create({ message: "Ключ Genius не удалось сохранить" }));
+      }
       if (patch.enabled !== undefined) this.enabled = patch.enabled;
       if (patch.showQuotes !== undefined) this.showQuotes = patch.showQuotes;
       this.persist();

@@ -90,6 +90,7 @@ import BehaviorSection from "@/components/settings/sections/BehaviorSection.vue"
 import CacheSection from "@/components/settings/sections/CacheSection.vue";
 import DownloadsSection from "@/components/settings/sections/DownloadsSection.vue";
 import EqualizerSection from "@/components/settings/sections/EqualizerSection.vue";
+import ShareSection from "@/components/settings/sections/ShareSection.vue";
 import GeniusSection from "@/components/settings/sections/GeniusSection.vue";
 import LayoutSection from "@/components/settings/sections/LayoutSection.vue";
 import LyricsSection from "@/components/settings/sections/LyricsSection.vue";
@@ -190,6 +191,14 @@ const sections = [
     group: "Сеть",
     hint: "комната радмин локалка синхрон",
     component: TogetherSection,
+  },
+  {
+    id: "share",
+    label: "Публикация треков",
+    icon: "mingcute:share-forward-line",
+    group: "Сеть",
+    hint: "mp3 сервер поделиться ссылка ключ",
+    component: ShareSection,
   },
   {
     id: "genius",

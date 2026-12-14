@@ -32,14 +32,37 @@
       <div class="sheet-divider" />
 
       <!-- Action items -->
-      <div class="sheet-actions">
-        <button type="button" class="sheet-item" @click="toggleLike">
+      <div v-if="playlistPicker" class="sheet-actions">
+        <button class="sheet-item" @click="playlistPicker = false">‹ Назад к треку</button>
+        <button class="sheet-item" @click="createPlaylist">＋ Новый плейлист</button>
+        <q-spinner v-if="library.membershipLoading" class="q-ma-md" />
+        <button v-for="pl in library.playlists" :key="pl.kind" class="sheet-item" :disabled="library.membershipLoading || changing"
+          @click="changePlaylist(pl.kind)">
+          <Icon :name="library.inPlaylist(pl.kind,track.id) ? 'mingcute:check-circle-fill' : 'mingcute:add-circle-line'" />
+          <span class="ellipsis">{{ pl.title }}</span>
+        </button>
+      </div>
+      <div v-else class="sheet-actions">
+        <template v-if="!local">
+          <button class="sheet-item" @click="showTrackText"><Icon name="mingcute:subtitle-line" />Текст песни</button>
+          <button class="sheet-item" @click="pickPlaylist"><Icon name="mingcute:playlist-line" />Мои плейлисты</button>
+          <button class="sheet-item" @click="player.waveByTrack(track); close()"><Icon name="mingcute:wave-line" />Волна по треку</button>
+          <button class="sheet-item" @click="library.dislike(track); close()">
+            <Icon name="mingcute:thumb-down-line" />{{ library.disliked(track.id) ? 'Снять «Не нравится»' : 'Не нравится' }}
+          </button>
+        </template>
+        <button v-if="!local" type="button" class="sheet-item" @click="toggleLike">
           <Icon
             :name="isLiked ? 'mingcute:heart-fill' : 'mingcute:heart-line'"
             :size="20"
             :class="{ 'text-red': isLiked }"
           />
           <span>{{ isLiked ? "Удалить из любимых" : "Добавить в любимые" }}</span>
+        </button>
+
+        <button v-if="!track.id.startsWith('local:')" type="button" class="sheet-item" @click="download">
+          <Icon name="mingcute:download-2-line" :size="20" />
+          <span>Скачать на устройство</span>
         </button>
 
         <button type="button" class="sheet-item" @click="playNext">
@@ -63,7 +86,7 @@
         </button>
 
         <!-- Custom Replacement / Override -->
-        <button type="button" class="sheet-item" @click="openReplaceDialog">
+        <button v-if="!local" type="button" class="sheet-item" @click="openReplaceDialog">
           <Icon name="mingcute:upload-2-line" :size="20" :class="{ 'text-accent': hasReplacement }" />
           <span class="col ellipsis">
             {{ hasReplacement ? `Своя версия: ${currentOverride?.label || 'активна'}` : "Подменить аудиофайл" }}
@@ -71,7 +94,17 @@
           <span v-if="hasReplacement" class="badge-active">Заменен</span>
         </button>
 
-        <button type="button" class="sheet-item" @click="goToArtist">
+        <button v-if="!local" type="button" class="sheet-item" @click="playSimilar">
+          <Icon name="mingcute:route-line" :size="20" />
+          <span>Похожие треки</span>
+        </button>
+
+        <button v-if="!local" type="button" class="sheet-item" @click="showTrailer">
+          <Icon name="mingcute:video-line" :size="20" />
+          <span>Трейлер трека</span>
+        </button>
+
+        <button v-if="!local" type="button" class="sheet-item" @click="goToArtist">
           <Icon name="mingcute:user-3-line" :size="20" />
           <span>Перейти к артисту</span>
         </button>
@@ -81,7 +114,7 @@
           <span>Перейти к альбому</span>
         </button>
 
-        <button type="button" class="sheet-item" @click="copyLink">
+        <button v-if="!track.id.startsWith('local:')" type="button" class="sheet-item" @click="copyLink">
           <Icon name="mingcute:share-forward-line" :size="20" />
           <span>Поделиться треком</span>
         </button>
@@ -193,7 +226,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { askText, openTrackLyrics } from "@/lib/dialogs";
+import { computed, ref, watch } from "vue";
+import { openShare } from "@/lib/share";
 import { useRouter } from "vue-router";
 import { Notify } from "quasar";
 import type { Track } from "@/api/types";
@@ -203,6 +238,7 @@ import { useLibraryStore } from "@/stores/library";
 import { artistNames } from "@/lib/format";
 import { censorUrl, prefersOriginal, setPrefersOriginal } from "@/lib/censor";
 import { clearOverride, getOverride, setOverride } from "@/lib/censorOverrides";
+import { openTrailerDialog } from "@/lib/dialogs";
 import { vibrateTick } from "@/composables/useMobile";
 
 const props = defineProps<{
@@ -215,13 +251,54 @@ const emit = defineEmits<{
 }>();
 
 const router = useRouter();
+import { useUiStore } from "@/stores/ui";
+const ui = useUiStore();
 const player = usePlayerStore();
+
+async function download() {
+  const track = props.track;
+  close();
+  Notify.create({ message: "Скачиваю трек…" });
+  try {
+    await api.download(track.id, `${artistNames(track.artists)} - ${track.title}`, player.quality, ui.settings.downloadDir);
+    Notify.create({ message: "Сохранено в «Коллекция → На устройстве»" });
+  } catch (e) {
+    Notify.create({ type: "negative", message: e instanceof Error ? e.message : "Не удалось скачать трек" });
+  }
+}
 const library = useLibraryStore();
 
 const isOpen = computed({
   get: () => props.modelValue,
   set: (val) => emit("update:modelValue", val),
 });
+
+const local = computed(() => props.track.id.startsWith("local:"));
+const playlistPicker = ref(false);
+const changing = ref(false);
+watch(() => props.modelValue, () => { playlistPicker.value = false; });
+function showTrackText() {
+  const track = props.track;
+  close();
+  player.fullscreen = false;
+  openTrackLyrics(track);
+}
+async function pickPlaylist() {
+  playlistPicker.value = true;
+  if (!library.playlists.length) await library.init();
+  await library.loadMembership();
+}
+async function changePlaylist(kind: number) {
+  changing.value = true;
+  try { await library.togglePlaylistTrack(kind, props.track); }
+  finally { changing.value = false; }
+}
+async function createPlaylist() {
+  const title = await askText({ title: "Новый плейлист", placeholder: "Название", okLabel: "Создать" });
+  if (!title) return;
+  const item = await library.createPlaylist(title);
+  if (item) await changePlaylist(item.kind);
+}
 
 const isLiked = computed(() => library.liked(props.track.id));
 const hasCensor = computed(() => Boolean(censorUrl(props.track.id)));
@@ -249,7 +326,7 @@ function close() {
 }
 
 function toggleLike() {
-  vibrateTick(15);
+  vibrateTick(isLiked.value ? "tap" : "like");
   library.toggleLike(props.track);
   close();
 }
@@ -264,6 +341,34 @@ function addToQueue() {
   vibrateTick(10);
   player.enqueue(props.track);
   close();
+}
+
+async function playSimilar() {
+  close();
+  vibrateTick(10);
+  try {
+    const list = await api.similarTracks(props.track.id);
+    if (!list.length) {
+      Notify.create({ message: "Похожих треков не найдено" });
+      return;
+    }
+    await player.playQueue(list, 0);
+  } catch {
+    Notify.create({ message: "Не удалось загрузить похожие треки" });
+  }
+}
+
+function showTrailer() {
+  close();
+  vibrateTick(10);
+  openTrailerDialog({
+    kind: "track",
+    id: props.track.id,
+    heading: "Трейлер трека",
+    subtitle: props.track.title,
+    cover: props.track.cover_url_large || props.track.cover_url,
+    playFull: () => player.playQueue([props.track], 0),
+  });
 }
 
 function toggleCensorPreference() {
@@ -287,7 +392,7 @@ function openReplaceDialog() {
 async function checkWifi() {
   wifiRunning.value = await api.isSyncServerRunning().catch(() => false);
   if (wifiRunning.value && !wifiUrl.value) {
-    wifiUrl.value = await api.startSyncServer().catch(() => "");
+    wifiUrl.value = await api.startSyncServer(ui.settings.downloadDir).catch(() => "");
   }
 }
 
@@ -300,7 +405,7 @@ async function toggleWifiServer() {
       wifiUrl.value = "";
       Notify.create({ message: "Wi-Fi сервер остановлен", timeout: 1500 });
     } else {
-      const url = await api.startSyncServer();
+      const url = await api.startSyncServer(ui.settings.downloadDir);
       wifiRunning.value = true;
       wifiUrl.value = url;
       Notify.create({ message: `Wi-Fi сервер запущен: ${url}`, timeout: 3000 });
@@ -340,7 +445,7 @@ async function onFileSelected(e: Event) {
       reader.readAsDataURL(file);
     });
 
-    const savedPath = await api.importLocalTrack(props.track.id, file.name, { base64Data });
+    const savedPath = await api.importLocalTrack(props.track.id, file.name, { base64Data }, ui.settings.downloadDir);
 
     setOverride(props.track.id, savedPath, file.name);
     replaceTick.value += 1;
@@ -392,7 +497,7 @@ function goToArtist() {
   if (first?.id) {
     close();
     player.fullscreen = false;
-    router.push(`/artists/${first.id}`);
+    router.push(`/artist/${first.id}`);
   }
 }
 
@@ -400,20 +505,22 @@ function goToAlbum() {
   if (props.track.album_id) {
     close();
     player.fullscreen = false;
-    router.push(`/albums/${props.track.album_id}`);
+    router.push(`/album/${props.track.album_id}`);
   }
 }
 
 function copyLink() {
-  const url = `https://music.yandex.ru/track/${props.track.id}`;
-  navigator.clipboard.writeText(url).then(() => {
-    Notify.create({ message: "Ссылка скопирована", timeout: 1500 });
-  });
+  openShare(props.track);
   close();
 }
 </script>
 
 <style scoped>
+:global(.mobile-bottom-sheet.q-dialog),
+:global(.mobile-replace-dialog.q-dialog) {
+  z-index: 10050 !important;
+}
+
 .mobile-bottom-sheet :deep(.q-dialog__inner),
 .mobile-replace-dialog :deep(.q-dialog__inner) {
   padding: 0;
@@ -422,6 +529,8 @@ function copyLink() {
 .sheet-content,
 .replace-sheet-card {
   width: 100vw;
+  max-height: 84dvh;
+  overflow-y: auto;
   background: #151518;
   border-top-left-radius: 20px;
   border-top-right-radius: 20px;

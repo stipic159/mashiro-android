@@ -91,6 +91,14 @@
                   <span>Волна по артисту</span>
                 </button>
 
+                <TrailerButton
+                  kind="artist"
+                  :id="artist.id"
+                  :heading="artist.name"
+                  :cover="artist.cover_url"
+                  :play-full="() => playPopular(0)"
+                />
+
                 <button class="icon-btn" type="button" title="Ещё">
                   <Icon name="mingcute:more-2-fill" :size="18" />
                   <q-menu class="menu" anchor="bottom left" self="top left">
@@ -213,6 +221,93 @@
                 @play="playPopular(index)"
               />
             </LazyTracks>
+          </template>
+
+          <!-- Concerts -->
+          <template v-if="concerts.length">
+            <div class="section-head q-mt-lg">
+              <div class="row items-baseline" style="gap: 8px">
+                <div class="h2">Концерты</div>
+                <span class="faint t-12">
+                  {{ pluralWord(concerts.length, "концерт", "концерта", "концертов") }}
+                </span>
+              </div>
+
+              <button
+                v-if="concerts.length > INITIAL_CONCERT_LIMIT"
+                class="more-link"
+                type="button"
+                @click="showAllConcerts = !showAllConcerts"
+              >
+                <span>{{ showAllConcerts ? "Свернуть" : `Все ${concerts.length}` }}</span>
+                <Icon
+                  :name="showAllConcerts ? 'mingcute:up-line' : 'mingcute:down-line'"
+                  :size="14"
+                />
+              </button>
+            </div>
+
+            <div class="row q-col-gutter-sm">
+              <div
+                v-for="c in displayedConcerts"
+                :key="c.id"
+                class="col-12 col-sm-6"
+              >
+                <ConcertCard
+                  :concert="c"
+                  :artist-id="artist.id"
+                  width="100%"
+                />
+              </div>
+            </div>
+          </template>
+
+          <!-- Clips -->
+          <template v-if="clips.length">
+            <div class="section-head q-mt-lg">
+              <div class="row items-baseline" style="gap: 8px">
+                <div class="h2">Клипы</div>
+                <span class="faint t-12">
+                  {{ pluralWord(clips.length, "клип", "клипа", "клипов") }}
+                </span>
+              </div>
+            </div>
+
+            <div class="clips-scroll-row">
+              <div
+                v-for="(c, i) in clips"
+                :key="c.id"
+                class="clip-card"
+                @click="openClip(c, i)"
+              >
+                <div class="clip-thumb">
+                  <img
+                    v-if="c.cover_url"
+                    :src="c.cover_url"
+                    loading="lazy"
+                    :alt="c.title"
+                  />
+                  <div v-else class="clip-thumb-placeholder">
+                    <Icon name="mingcute:video-line" :size="24" class="faint" />
+                  </div>
+                  <div class="clip-play-overlay">
+                    <div class="clip-play-bubble">
+                      <Icon name="mingcute:play-fill" :size="18" />
+                    </div>
+                  </div>
+                  <div v-if="c.duration_ms" class="clip-badge">
+                    {{ formatDuration(c.duration_ms) }}
+                  </div>
+                </div>
+
+                <div class="clip-meta">
+                  <div class="clip-title ellipsis">{{ c.title }}</div>
+                  <div class="clip-artist faint t-12 ellipsis">
+                    {{ (c.artists && c.artists.length ? c.artists.map(a => a.name).join(', ') : artist.name) }}
+                  </div>
+                </div>
+              </div>
+            </div>
           </template>
 
           <template v-if="artist.albums.length">
@@ -343,26 +438,57 @@ import { useRouter } from "vue-router";
 import { Notify } from "quasar";
 import { api } from "@/api/client";
 
-import type { ArtistLink, ArtistPage } from "@/api/types";
+import type { ArtistLink, ArtistPage, Clip, ConcertBrief } from "@/api/types";
 import LazyTracks from "@/components/LazyTracks.vue";
 import TrackRow from "@/components/TrackRow.vue";
 import ImageViewer from "@/components/ImageViewer.vue";
 import ArtistInfoDialog from "@/components/ArtistInfoDialog.vue";
 import AiTag from "@/components/AiTag.vue";
-import { plural, pluralWord } from "@/lib/format";
-import { readCache, swr } from "@/lib/cache";
+import ConcertCard from "@/components/common/ConcertCard.vue";
+import TrailerButton from "@/components/common/TrailerButton.vue";
+import { formatDuration, plural, pluralWord } from "@/lib/format";
+import { readCache, swr, writeCache } from "@/lib/cache";
 import { recordArtistStats } from "@/lib/artistStats";
 import { ensureAiArtists, isAiArtist } from "@/lib/aiTag";
 import { usePlayerStore } from "@/stores/player/index";
+import { useVideoStore } from "@/stores/video";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
 const player = usePlayerStore();
+const videoStore = useVideoStore();
 const artist = ref<ArtistPage | null>(null);
 const loading = ref(false);
 const popular = computed(() => artist.value?.tracks ?? []);
 const viewerOpen = ref(false);
 const infoOpen = ref(false);
+
+const clips = ref<Clip[]>([]);
+const concerts = ref<ConcertBrief[]>([]);
+const INITIAL_CONCERT_LIMIT = 4;
+const showAllConcerts = ref(false);
+const displayedConcerts = computed(() => {
+  if (showAllConcerts.value || concerts.value.length <= INITIAL_CONCERT_LIMIT) {
+    return concerts.value;
+  }
+  return concerts.value.slice(0, INITIAL_CONCERT_LIMIT);
+});
+
+async function loadConcerts() {
+  const cacheKey = `artist.concerts.${props.id}`;
+  const cached = readCache<ConcertBrief[]>(cacheKey);
+  if (cached) concerts.value = cached;
+
+  try {
+    await swr<ConcertBrief[]>(cacheKey, () => api.artistConcerts(props.id), {
+      onData: (data) => {
+        concerts.value = data;
+      },
+    });
+  } catch {
+    if (!cached) concerts.value = [];
+  }
+}
 const headerCollapsed = ref(false);
 
 type AlbumSort = "year" | "title";
@@ -534,7 +660,10 @@ function openViewer() {
 }
 
 function playPopular(index: number) {
-  if (popular.value.length) void player.playQueue(popular.value, index);
+  if (popular.value.length)
+    void player.playQueue(popular.value, index, {
+      source: { type: "artist", id: String(props.id) },
+    });
 }
 
 function openAllTracks() {
@@ -547,9 +676,13 @@ function formatCount(value: number): string {
 
 function shufflePlay() {
   if (!popular.value.length) return;
-  void player.playQueue(popular.value, 0).then(() => {
-    if (!player.shuffle) player.toggleShuffle();
-  });
+  void player
+    .playQueue(popular.value, 0, {
+      source: { type: "artist", id: String(props.id) },
+    })
+    .then(() => {
+      if (!player.shuffle) player.toggleShuffle();
+    });
 }
 
 function enqueuePopular() {
@@ -559,7 +692,8 @@ function enqueuePopular() {
 }
 
 function playArtistWave() {
-  void player.startWave(`artist:${props.id}`, artist.value?.name);
+  if (!artist.value) return;
+  void player.waveByArtist({ id: props.id, name: artist.value.name });
   void router.push("/wave");
 }
 
@@ -570,15 +704,53 @@ async function playAlbum(id: string) {
       Notify.create({ message: "В альбоме нет доступных треков" });
       return;
     }
-    await player.playQueue(album.tracks, 0);
+    await player.playQueue(album.tracks, 0, {
+      source: { type: "album", id: String(id) },
+    });
   } catch {
     Notify.create({ message: "Не удалось загрузить альбом" });
   }
 }
 
+async function loadClips() {
+  const cacheKey = `artist.clips.${props.id}`;
+  const cached = readCache<Clip[]>(cacheKey);
+  if (cached) clips.value = cached;
+
+  try {
+    const list = await api.artistClips(props.id);
+    clips.value = list;
+    writeCache(cacheKey, list);
+  } catch {
+    if (!cached) clips.value = [];
+  }
+}
+
+function openClip(c: Clip, index: number) {
+  if (!artist.value) return;
+  const defaultArtist = [
+    { id: artist.value.id, name: artist.value.name, cover_url: artist.value.cover_url },
+  ];
+  const all = clips.value.map((item) => ({
+    ...item,
+    artists: item.artists && item.artists.length ? item.artists : defaultArtist,
+  }));
+  const current = all[index] ?? {
+    ...c,
+    artists: c.artists && c.artists.length ? c.artists : defaultArtist,
+  };
+  videoStore.open(current, all, index);
+}
+
 async function load() {
   const key = `artist.${props.id}`;
   headerCollapsed.value = false;
+  concerts.value = [];
+  clips.value = [];
+  showAllConcerts.value = false;
+  void loadConcerts();
+  void loadClips();
+
   const cached = readCache<ArtistPage>(key);
   artist.value = cached ?? null;
   loading.value = !cached;
@@ -703,5 +875,98 @@ onMounted(load);
   background: rgba(0, 0, 0, 0.6);
   color: #fff;
   pointer-events: none;
+}
+.clips-scroll-row {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+  margin: 0 -16px;
+  padding-left: 16px;
+  padding-right: 16px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.clips-scroll-row::-webkit-scrollbar {
+  display: none;
+}
+.clip-card {
+  flex: 0 0 200px;
+  width: 200px;
+  cursor: pointer;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.clip-card:active {
+  transform: scale(0.97);
+}
+.clip-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--surface-3, #222);
+  overflow: hidden;
+}
+.clip-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.clip-thumb-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.clip-play-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.clip-card:hover .clip-play-overlay,
+.clip-card:active .clip-play-overlay {
+  opacity: 1;
+}
+.clip-play-bubble {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.9);
+  color: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+.clip-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.clip-meta {
+  padding: 8px 10px 10px;
+}
+.clip-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.clip-artist {
+  margin-top: 2px;
 }
 </style>

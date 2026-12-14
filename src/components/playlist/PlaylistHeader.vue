@@ -73,6 +73,27 @@
           </button>
 
           <button
+            class="btn"
+            type="button"
+            :disabled="!tracks.length"
+            title="Запустить бесконечную «Мою волну» по этому плейлисту"
+            @click="emit('playWave')"
+          >
+            <Icon name="mingcute:wave-line" :size="15" />
+            <span>Волна</span>
+          </button>
+
+          <TrailerButton
+            v-if="kind !== undefined && kind !== null"
+            kind="playlist"
+            :id="String(kind)"
+            :uid="auth.profile?.uid ?? null"
+            :heading="title"
+            :cover="cover"
+            :play-full="() => emit('play')"
+          />
+
+          <button
             v-if="downloading"
             class="btn danger-btn"
             type="button"
@@ -157,8 +178,13 @@
                   <span>Отменить загрузку</span>
                 </div>
 
-                <div class="menu-item" v-close-popup @click="emit('playRecommended')">
+                <div class="menu-item" v-close-popup @click="emit('playWave')">
                   <Icon name="mingcute:wave-line" :size="17" />
+                  <span>Моя волна по плейлисту</span>
+                </div>
+
+                <div class="menu-item" v-close-popup @click="emit('playRecommended')">
+                  <Icon name="mingcute:route-line" :size="17" />
                   <span>Похожее на плейлист</span>
                 </div>
 
@@ -206,6 +232,10 @@
 import { computed, nextTick, ref, watch } from "vue";
 import type { Playlist, Track } from "@/api/types";
 import { plural } from "@/lib/format";
+import TrailerButton from "@/components/common/TrailerButton.vue";
+import { useAuthStore } from "@/stores/auth";
+
+const auth = useAuthStore();
 
 const props = defineProps<{
   cover: string | null;
@@ -219,11 +249,13 @@ const props = defineProps<{
   editing: boolean;
   draftTitle: string;
   otherPlaylists: Playlist[];
+  kind?: string | number;
 }>();
 
 const emit = defineEmits<{
   (e: "play"): void;
   (e: "shuffle"): void;
+  (e: "playWave"): void;
   (e: "download"): void;
   (e: "cancelDownload"): void;
   (e: "togglePin"): void;

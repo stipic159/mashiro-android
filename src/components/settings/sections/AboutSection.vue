@@ -92,7 +92,7 @@ import { onMounted, ref } from "vue";
 import { api } from "@/api/client";
 import { cachedImage, loadCachedImage } from "@/lib/imageCache";
 
-const CURRENT_VERSION = "0.6.0";
+const CURRENT_VERSION = "0.7.0";
 const REPO = "stipic159/mashiro-android";
 const AUTHOR_URL = "https://github.com/stipic159";
 const AVATAR_URL = "https://github.com/stipic159.png?size=200";
