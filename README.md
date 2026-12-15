@@ -69,7 +69,7 @@ rustup target add aarch64-linux-android
 
 1. **Клонирование репозитория и установка зависимостей:**
    ```bash
-   git clone https://github.com/aeviww/yandex-music-client.git mashiro-android
+   git clone https://github.com/stipic159/mashiro-android.git
    cd mashiro-android
    npm install
    ```
